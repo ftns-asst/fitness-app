@@ -50,6 +50,18 @@ TestCase {
         verify(findChild(page, "appearanceCard") !== null, "настройки оформления на месте");
     }
 
+    function test_syncDiagnosticsOpensFromSettings() {
+        page = createTemporaryObject(profileComponent, testCase);
+        const button = findChild(page, "syncDiagnosticsButton");
+        const dialog = findChild(page, "syncDiagnosticsDialog");
+        verify(button !== null && dialog !== null);
+        button.clicked();
+        tryCompare(dialog, "opened", true);
+        verify(dialog.contentItem.text.includes("Профиль"));
+        verify(dialog.contentItem.text.includes("ожидает отправки"));
+        dialog.close();
+    }
+
     Component {
         id: profileComponent
 

@@ -6,6 +6,7 @@ TestCase {
     id: testCase
 
     name: "DefaultPrograms"
+    visible: true
     when: windowShown
 
     function test_catalogOpensSelectedProgram() {
@@ -35,6 +36,51 @@ TestCase {
         });
         compare(backend.requestedId, "example");
         compare(findChild(detail, "defaultProgramTitle").text, "Upper");
+    }
+
+    function test_receivedUserProgramsShareMyProgramsList() {
+        const page = createTemporaryObject(programsComponent, testCase, {
+            serverPrograms: createTemporaryObject(serverProgramsComponent, testCase)
+        });
+        const row = findChild(page, "receivedProgramRow");
+        verify(row !== null && row.visible);
+        compare(page.programCount, 1);
+        verify(findChild(page, "catalogProgramsLink") === null);
+        let opened = "";
+        page.remoteProgramRequested.connect(id => opened = id);
+        row.openRequested(row.programId);
+        compare(opened, "saved-example");
+        page.segment = 2;
+        verify(!row.visible);
+    }
+
+    Component {
+        id: serverProgramsComponent
+
+        QtObject {
+            property bool authenticated: true
+            property var unlinkedPrograms: [
+                {
+                    id: "saved-example",
+                    name: "Мой план",
+                    state: "draft"
+                }
+            ]
+
+            signal accountChanged
+
+            function loadDrafts() {
+            }
+        }
+    }
+
+    Component {
+        id: programsComponent
+
+        ProgramsPage {
+            width: 360
+            height: 640
+        }
     }
 
     Component {

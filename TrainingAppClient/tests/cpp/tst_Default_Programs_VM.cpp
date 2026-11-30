@@ -10,6 +10,8 @@ class ADefault_Programs_VM_Test : public QObject
 
 private slots:
 	void publicFiltersAndDetail();
+	void acceptsDeployedDetailFormat();
+	void opensLiveCatalogDetails();
 	void distinguishesEmptyCatalogFromMalformedResponse();
 	void newerFilterIgnoresLateResponse();
 };
@@ -42,6 +44,55 @@ void ADefault_Programs_VM_Test::publicFiltersAndDetail()
 	QTRY_VERIFY(!catalog.detailLoading());
 	QCOMPARE(server.Request_At(1).Target, QByteArray("/api/v1/default-programs/") + id.toUtf8());
 	QCOMPARE(catalog.detail().value("workouts").toList().size(), 1);
+}
+//-------------------------------------------------------------------------------------------------------------
+void ADefault_Programs_VM_Test::acceptsDeployedDetailFormat()
+{
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	Avm_Default_Programs catalog(&http);
+	const QString id = "068a58aa-9345-4a1c-b951-e19894566198";
+	STest_Http_Response response;
+	response.Body = R"({"id":"068a58aa-9345-4a1c-b951-e19894566198","name":"Upper",
+		"weeks_count":2,"days_per_week":1,"days":[{"week_number":2,"order_index":0,
+		"workout_template":{"name":"Press","exercises":[{"sets":3,"target_reps":8,"target_percent_1rm":65}]}}]})";
+	server.Enqueue_Response(response);
+	catalog.loadDetail(id);
+	QTRY_VERIFY(!catalog.detailLoading());
+	QVERIFY(catalog.detailErrorKey().isEmpty());
+	const QVariantList workouts = catalog.detail().value("workouts").toList();
+	QCOMPARE(workouts.size(), 1);
+	const QVariantMap workout = workouts.first().toMap();
+	QCOMPARE(workout.value("week_number").toInt(), 2);
+	const QVariantMap workout_template = workout.value("template").toMap();
+	QCOMPARE(workout_template.value("name").toString(), QString("Press"));
+	QCOMPARE(workout_template.value("exercises").toList().first().toMap().value("target_percent_1rm").toInt(), 65);
+}
+//-------------------------------------------------------------------------------------------------------------
+void ADefault_Programs_VM_Test::opensLiveCatalogDetails()
+{
+	const QString api_url = qEnvironmentVariable("TRAINING_APP_TEST_LIVE_API");
+	if (api_url.isEmpty())
+		QSKIP("Set TRAINING_APP_TEST_LIVE_API to check the public catalog against a deployed API.");
+
+	AsHttp_Client http{QUrl(api_url)};
+	Avm_Default_Programs catalog(&http);
+	catalog.load({}, {}, {});
+	QTRY_VERIFY(!catalog.loading());
+	QVERIFY2(catalog.loaded(), qPrintable(catalog.errorKey()));
+	const QVariantList programs = catalog.programs();
+	QVERIFY(!programs.isEmpty());
+	for (const QVariant &program : programs)
+	{
+		const QString id = program.toMap().value("id").toString();
+		catalog.loadDetail(id);
+		QTRY_VERIFY(!catalog.detailLoading());
+		QVERIFY2(catalog.detailErrorKey().isEmpty(), qPrintable(id + ": " + catalog.detailErrorKey()));
+		QCOMPARE(catalog.detail().value("id").toString(), id);
+		QVERIFY(catalog.detail().contains("workouts"));
+	}
+	qInfo() << "Opened program details:" << programs.size();
 }
 //-------------------------------------------------------------------------------------------------------------
 void ADefault_Programs_VM_Test::distinguishesEmptyCatalogFromMalformedResponse()

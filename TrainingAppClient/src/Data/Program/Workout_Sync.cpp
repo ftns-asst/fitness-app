@@ -39,6 +39,25 @@ QString AWorkout_Sync::userId() const
 	return Owner;
 }
 //-------------------------------------------------------------------------------------------------------------
+QVariantMap AWorkout_Sync::syncDiagnostics() const
+{
+	int pending = 0;
+	if (!Owner.isEmpty())
+	{
+		QSqlQuery query(Database->Sql_Connection());
+		query.prepare("SELECT COUNT(*) FROM sync_outbox o JOIN workouts w ON w.id = o.entity_id "
+		              "WHERE o.entity_type = 'workout' AND w.user_id = ?");
+		query.addBindValue(Owner);
+		if (query.exec() && query.next())
+			pending = query.value(0).toInt();
+	}
+	return {{"received", Cloud.size()},
+	        {"pending", pending},
+	        {"uploading", Upload_Request > 0},
+	        {"loading", loading()},
+	        {"errorKey", Error_Key}};
+}
+//-------------------------------------------------------------------------------------------------------------
 QVariantList AWorkout_Sync::history() const
 {
 	return History;
@@ -131,6 +150,7 @@ void AWorkout_Sync::Flush()
 	request.Body = query.value(2).toString().toUtf8();
 	request.Headers.insert("Content-Type", "application/json");
 	Upload_Request = Session->Send_Authed(request);
+	emit changed();
 	if (Upload_Request == 0)
 		Retry_Timer.start(5000);
 }
@@ -235,6 +255,7 @@ void AWorkout_Sync::Finish_Send(const SHttp_Response &in_response)
 		if (mark.exec() && remove.exec() && connection.commit())
 		{
 			Flush();
+			emit changed();
 			return;
 		}
 		connection.rollback();
@@ -256,6 +277,7 @@ void AWorkout_Sync::Finish_Send(const SHttp_Response &in_response)
 		Flush();
 	else
 		Retry_Timer.start(5000);
+	emit changed();
 }
 //-------------------------------------------------------------------------------------------------------------
 void AWorkout_Sync::Rebuild_History()

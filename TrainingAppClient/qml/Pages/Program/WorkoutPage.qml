@@ -205,6 +205,13 @@ PageScaffold {
         easing.type: Easing.OutCubic
     }
     Connections {
+        target: page.pageFlickable
+
+        function onDragStarted() {
+            scrollToEntry.stop();
+        }
+    }
+    Connections {
         target: Qt.application
         function onStateChanged() {
             if (page.viewModel && page.visible)
@@ -215,7 +222,6 @@ PageScaffold {
     scrollHero: Item {
         id: hero
 
-        readonly property real scrollDistance: Math.max(0, page.pageFlickable.contentY - page.pageFlickable.originY + page.pageFlickable.topMargin)
         readonly property real heightWithControls: actions.y + actions.height + heading.implicitHeight + 2 * Spacing.itemGap
 
         clip: true
@@ -236,10 +242,10 @@ PageScaffold {
             edgeToEdge: true
             fadeHeight: heading.height + 110
             inlineControlsInset: heading.height + heading.anchors.bottomMargin
-            backdropOffset: Math.min(height * 0.25, hero.scrollDistance * 0.3)
-            backdropOpacity: 1 - Math.min(1, hero.scrollDistance / Math.max(1, height)) * 0.65
+            backdropOffset: Math.min(height * 0.25, page.heroScrollOffset * 0.3)
+            backdropOpacity: 1 - Math.min(1, page.heroScrollOffset / Math.max(1, height)) * 0.65
             exerciseId: page.mediaExerciseId
-            pageActive: page.pageActive && hero.scrollDistance < hero.height
+            pageActive: page.pageActive && page.heroScrollOffset < hero.height
             topInset: page.topInset
             bottomInset: page.bottomInset
             viewModel: page.mediaExerciseId ? page.mediaViewModel : null

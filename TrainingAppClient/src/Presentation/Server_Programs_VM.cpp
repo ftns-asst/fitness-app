@@ -1,8 +1,12 @@
 #include "Presentation/Server_Programs_VM.h"
 
 #include "Data/Auth/Auth_Session.h"
+#include "Data/Exercises/Exercises_Repository.h"
+#include "Data/Network/Network_Monitor.h"
+#include "Data/Program/Program_Repository.h"
 
 #include <QJsonArray>
+#include <QNetworkReply>
 #include <QSet>
 #include <QUuid>
 #include <utility>
@@ -13,6 +17,13 @@ QString Wire_ID(const QString &in_id)
 {
 	const QUuid id(in_id);
 	return id.isNull() ? QString() : id.toString(QUuid::WithoutBraces);
+}
+
+bool Has_Valid_Requirements(const QJsonObject &in_program)
+{
+	const QJsonValue requirements = in_program.value("required_measurements");
+	return requirements.isArray() || ((requirements.isUndefined() || requirements.isNull()) &&
+	                                  in_program.value("state").toString() != "needs_measurement");
 }
 
 QVariantList Day_Exercises(const QVariantMap &in_program, int in_week, int in_day)
@@ -31,14 +42,73 @@ QVariantList Day_Exercises(const QVariantMap &in_program, int in_week, int in_da
 	}
 	return {};
 }
+
+QString Build_Structure(const Program_Model::SProgram &in_program,
+                        const QVector<Program_Model::SDay_Exercise> &in_exercises,
+                        const QVector<Program_Model::SWeek_Slot> &in_slots, QJsonObject &out_structure)
+{
+	using namespace Program_Model;
+	const int weeks_count = in_program.Term.Weeks_Total + in_program.Term.Extended_Weeks;
+	if (in_program.Schedule_Kind != ESchedule_Kind::Weekday || in_program.Term.Mode != ETerm_Mode::FixedWeeks ||
+	    weeks_count < 1 || weeks_count > 52 || in_program.Title.size() > 255)
+		return "program_unsupported_schedule";
+
+	QHash<QString, QJsonArray> exercises_by_day;
+	for (const SWeek_Slot &slot : in_slots)
+	{
+		if (slot.Kind != ESlot_Kind::Rest && !slot.Program_Day_Id.isEmpty())
+			exercises_by_day.insert(slot.Program_Day_Id, {});
+	}
+	for (const SDay_Exercise &local : in_exercises)
+	{
+		auto day = exercises_by_day.find(local.Program_Day_Id);
+		if (day == exercises_by_day.end())
+			continue;
+
+		const QString id = Wire_ID(local.Exercise_Id);
+		if (id.isEmpty())
+			return "exercise_not_available";
+
+		QJsonObject exercise{{"exercise_id", id},
+		                     {"sets", local.Sets},
+		                     {"target_reps", qMax(1, local.Reps_Min)},
+		                     {"rest_seconds", local.Rest_Seconds}};
+		if (local.Weight_Mode == EWeight_Mode::Fixed && local.Has_Target_Weight_Kg)
+			exercise.insert("target_weight_kg", local.Target_Weight_Kg);
+		if (local.Weight_Mode == EWeight_Mode::PercentOf1RM && local.Has_Percent_Of_1rm)
+			exercise.insert("target_percent_1rm", local.Percent_Of_1rm);
+		day->append(exercise);
+	}
+
+	QJsonArray weekdays;
+	QJsonArray days;
+	for (const SWeek_Slot &slot : in_slots)
+	{
+		if (slot.Kind == ESlot_Kind::Rest || slot.Program_Day_Id.isEmpty())
+			continue;
+		weekdays.append(slot.Day_Of_Week);
+		days.append(
+		    QJsonObject{{"day_of_week", slot.Day_Of_Week}, {"exercises", exercises_by_day.value(slot.Program_Day_Id)}});
+	}
+
+	QJsonArray weeks;
+	const QJsonObject week{{"days", days}};
+	for (int i = 0; i < weeks_count; ++i)
+		weeks.append(week);
+	out_structure = {{"days_of_week", weekdays}, {"weeks", weeks}};
+	return {};
+}
 } // namespace
 
 //-------------------------------------------------------------------------------------------------------------
-Avm_Server_Programs::Avm_Server_Programs(AsAuth_Session *in_session, QObject *in_parent)
-    : QObject(in_parent), Session(in_session)
+Avm_Server_Programs::Avm_Server_Programs(AsAuth_Session *in_session, AExercises_Repository *in_exercises,
+                                         AProgram_Repository *in_programs, QObject *in_parent)
+    : QObject(in_parent), Session(in_session), Exercises_Repository(in_exercises), Program_Repository(in_programs)
 {
 	connect(Session, &AsAuth_Session::requestFinished, this, &Avm_Server_Programs::Handle_Response);
 	connect(Session, &AsAuth_Session::sessionChanged, this, &Avm_Server_Programs::Reset_Session);
+	connect(Exercises_Repository, &AExercises_Repository::oneFinished, this,
+	        &Avm_Server_Programs::Handle_Workout_Exercise);
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Server_Programs::authenticated() const
@@ -48,7 +118,7 @@ bool Avm_Server_Programs::authenticated() const
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Server_Programs::busy() const
 {
-	return Request_Id > 0;
+	return Request_Id > 0 || Workout_Exercise_Request > 0;
 }
 //-------------------------------------------------------------------------------------------------------------
 QString Avm_Server_Programs::errorKey() const
@@ -66,17 +136,106 @@ QVariantMap Avm_Server_Programs::draft() const
 	return Draft;
 }
 //-------------------------------------------------------------------------------------------------------------
+QVariantList Avm_Server_Programs::unlinkedPrograms() const
+{
+	if (!authenticated())
+		return {};
+	const QStringList linked = Program_Repository->Linked_Server_Ids(Session->User_ID());
+	QVariantList programs;
+	for (const QVariant &value : Drafts)
+	{
+		if (!linked.contains(Wire_ID(value.toMap().value("id").toString())))
+			programs.append(value);
+	}
+	return programs;
+}
+//-------------------------------------------------------------------------------------------------------------
+QVariantMap Avm_Server_Programs::syncDiagnostics() const
+{
+	return {{"loaded", Server_List_Loaded},
+	        {"received", Drafts.size()},
+	        {"pending", Pending_Count},
+	        {"unconfirmed", authenticated() ? Program_Repository->Unconfirmed_Server_Creates(Session->User_ID()) : 0},
+	        {"uploading", Local_Request > 0},
+	        {"errorKey", Sync_Error}};
+}
+//-------------------------------------------------------------------------------------------------------------
+QString Avm_Server_Programs::syncErrorKey() const
+{
+	return Sync_Error;
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Enable_Background_Sync(AsNetwork_Monitor *in_network, const QString &in_local_user)
+{
+	Network = in_network;
+	Sync_Local_User = in_local_user;
+	Sync_Timer.setSingleShot(true);
+	connect(&Sync_Timer, &QTimer::timeout, this, &Avm_Server_Programs::Flush_Local_Programs);
+	connect(Program_Repository, &AProgram_Repository::programsChanged, this,
+	        [this]()
+	        {
+		        Skipped_Programs.clear();
+		        Sync_Timer.start(1200);
+	        });
+	connect(Network, &AsNetwork_Monitor::connectionRestored, this,
+	        [this]()
+	        {
+		        Sync_Timer.start(0);
+		        if (authenticated() && Server_List_Requested)
+			        loadDrafts();
+	        });
+	Sync_Timer.start(0);
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Flush_Local_Programs()
+{
+	if (Local_Request > 0 || !authenticated())
+		return;
+	const QString account = Wire_ID(Session->User_ID());
+	if (account.isEmpty() || !Program_Repository->Claim_Program_Sync_Owner(Sync_Local_User, account))
+	{
+		Pending_Count = 0;
+		Sync_Error = "local_programs_owned_by_another_account";
+		emit syncChanged();
+		return;
+	}
+	const QStringList pending = Program_Repository->Pending_Server_Programs(Sync_Local_User, account);
+	const QStringList deletions = Program_Repository->Pending_Server_Deletions(account);
+	Pending_Count = int(pending.size() + deletions.size());
+	emit syncChanged();
+	if (Network->offline())
+		return;
+	for (const QString &id : deletions)
+	{
+		if (Skipped_Programs.contains(id))
+			continue;
+		Local_Program_Id = id;
+		Local_Server_Id = id;
+		Local_Account = account;
+		Send_Local(EOperation::Delete_Local, "DELETE", "/programs/" + id, {});
+		return;
+	}
+	for (const QString &id : pending)
+	{
+		if (!Skipped_Programs.contains(id))
+		{
+			Save_Local_Program(id, Sync_Local_User);
+			return;
+		}
+	}
+}
+//-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::loadDrafts()
 {
-	if (busy())
+	Server_List_Requested = true;
+	if (busy() || (Network && Network->offline()))
 		return;
-	Drafts.clear();
 	Send_Read(EOperation::List, "/programs");
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::loadDraft(const QString &in_id)
 {
-	if (busy())
+	if (Workout_Exercise_Request > 0 || (Request_Id > 0 && Operation != EOperation::List))
 		return;
 	Draft_Id = Wire_ID(in_id);
 	Draft.clear();
@@ -130,6 +289,22 @@ void Avm_Server_Programs::startDraft(const QString &in_id)
 	Send_Post(EOperation::Start, "/programs/" + id + "/start", {});
 }
 //-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::finishProgram(const QString &in_id)
+{
+	if (busy() || Draft_Id.isEmpty() || Wire_ID(in_id) != Draft_Id || Draft.value("state").toString() != "in_progress")
+		return;
+	Send_Post(EOperation::Finish, "/programs/" + Draft_Id + "/finish", {});
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::deleteDraft(const QString &in_id)
+{
+	const QString state = Draft.value("state").toString();
+	if (busy() || Draft_Id.isEmpty() || Wire_ID(in_id) != Draft_Id ||
+	    (state != "draft" && state != "needs_measurement"))
+		return;
+	Send_Mutation(EOperation::Delete, "DELETE", "/programs/" + Draft_Id, {});
+}
+//-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::saveRecords(const QString &in_id, const QVariantList &in_records)
 {
 	if (busy())
@@ -179,17 +354,23 @@ void Avm_Server_Programs::prepareWorkout(int in_week, int in_day)
 
 	Workout_Week = in_week;
 	Workout_Day = in_day;
-	Workout_Plan.clear();
+	QVariantList plan;
 	bool needs_records = false;
 	for (const QVariant &value : exercises)
 	{
 		const QVariantMap exercise = value.toMap();
+		const QString exercise_id = Wire_ID(exercise.value("exercise_id").toString());
+		if (exercise_id.isEmpty())
+		{
+			Fail_Workout_Preparation();
+			return;
+		}
 		const QVariant weight = exercise.value("target_weight_kg");
 		const bool fixed_weight = weight.isValid() && !weight.isNull();
 		const double percent = exercise.value("target_percent_1rm").toDouble();
 		const bool percent_load = !fixed_weight && percent > 0 && percent <= 100;
 		const QVariant rest = exercise.value("rest_seconds");
-		QVariantMap row{{"exerciseId", Wire_ID(exercise.value("exercise_id").toString())},
+		QVariantMap row{{"exerciseId", exercise_id},
 		                {"sets", exercise.value("sets")},
 		                {"repsMin", exercise.value("target_reps")},
 		                {"repsMax", exercise.value("target_reps")},
@@ -201,8 +382,9 @@ void Avm_Server_Programs::prepareWorkout(int in_week, int in_day)
 			row.insert("targetPercent", percent);
 			needs_records = true;
 		}
-		Workout_Plan.append(row);
+		plan.append(row);
 	}
+	Workout_Plan = std::move(plan);
 	Error_Key.clear();
 	if (needs_records)
 	{
@@ -212,6 +394,84 @@ void Avm_Server_Programs::prepareWorkout(int in_week, int in_day)
 		return;
 	}
 	Finish_Workout_Plan({});
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Save_Local_Program(const QString &in_id, const QString &in_local_user)
+{
+	if (Local_Request > 0)
+		return;
+
+	const QString account = Wire_ID(Session->User_ID());
+	Program_Model::SProgram program;
+	QVector<Program_Model::SGoal_Target> targets;
+	QVector<Program_Model::SProgram_Day> days;
+	QVector<Program_Model::SDay_Exercise> exercises;
+	QVector<Program_Model::SWeek_Slot> week_slots;
+	QString server_id;
+	bool has_link = false;
+	QJsonObject structure;
+
+	Local_Program_Id = in_id;
+	if (account.isEmpty())
+		Sync_Error = "auth_required";
+	else if (!Program_Repository->Load_Program_Full(in_id, program, targets, days, exercises, week_slots) ||
+	         program.User_Id != in_local_user ||
+	         !Program_Repository->Load_Server_Link(in_id, account, server_id, has_link))
+		Sync_Error = "program_save_local_failed";
+	else if (has_link && server_id.isEmpty())
+		Sync_Error = "program_create_unconfirmed";
+	else
+		Sync_Error = Build_Structure(program, exercises, week_slots, structure);
+
+	if (!Sync_Error.isEmpty())
+	{
+		Finish_Local_Save(Sync_Error);
+		return;
+	}
+
+	const QString goal = program.Goal == Program_Model::EProgram_Goal::FatLoss ? QString("fat_loss")
+	                                                                           : Program_Model::To_String(program.Goal);
+	QJsonObject metadata{{"name", program.Title}, {"goal", goal}, {"level", Program_Model::To_String(program.Level)}};
+	Local_Program_Id = in_id;
+	Local_Account = account;
+	Local_Server_Id = server_id;
+	Local_Revision = program.Revision;
+	Local_Structure = structure;
+	if (has_link)
+	{
+		Send_Local(EOperation::Patch_Local, "PATCH", "/programs/" + Local_Server_Id, metadata);
+		return;
+	}
+
+	// POST выдаёт новый ID без ключа идемпотентности. Резерв сохраняется до отправки.
+	if (!Program_Repository->Reserve_Server_Link(in_id, account))
+	{
+		Finish_Local_Save("program_save_local_failed");
+		return;
+	}
+	metadata.insert("weeks_count", structure.value("weeks").toArray().size());
+	Send_Local(EOperation::Create_Local, "POST", "/programs", metadata);
+	if (Local_Request <= 0)
+		Program_Repository->Resolve_Server_Link(in_id, account, {});
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Send_Local(EOperation in_operation, const QByteArray &in_method, const QString &in_path,
+                                     const QJsonObject &in_body)
+{
+	SHttp_Request request;
+	request.Method = in_method;
+	request.Path = in_path;
+	if (in_method != "DELETE")
+	{
+		request.Body = QJsonDocument(in_body).toJson(QJsonDocument::Compact);
+		request.Headers.insert("Content-Type", "application/json");
+	}
+	Local_Operation = in_operation;
+	Local_Request = Session->Send_Authed(request);
+	if (Local_Request <= 0)
+		Finish_Local_Save("auth_required", true);
+	else
+		emit syncChanged();
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::Finish_Workout_Plan(const QJsonArray &in_records)
@@ -225,12 +485,19 @@ void Avm_Server_Programs::Finish_Workout_Plan(const QJsonArray &in_records)
 		if (!exercise_id.isEmpty() && weight > 0 && weight < 10000)
 			latest_weights.insert(exercise_id, weight);
 	}
-	QVariantList plan = std::exchange(Workout_Plan, {});
-	for (QVariant &value : plan)
+	QSet<QString> seen;
+	QStringList exercise_ids;
+	for (QVariant &value : Workout_Plan)
 	{
 		QVariantMap row = value.toMap();
+		const QString exercise_id = row.value("exerciseId").toString();
+		if (!seen.contains(exercise_id))
+		{
+			seen.insert(exercise_id);
+			exercise_ids.append(exercise_id);
+		}
 		const double percent = row.value("targetPercent").toDouble();
-		const double record = latest_weights.value(row.value("exerciseId").toString());
+		const double record = latest_weights.value(exercise_id);
 		const double target = qRound64(record * percent) / 100.0;
 		if (target > 0 && target <= 1000)
 		{
@@ -239,7 +506,59 @@ void Avm_Server_Programs::Finish_Workout_Plan(const QJsonArray &in_records)
 			value = row;
 		}
 	}
+
+	QHash<QString, QString> titles;
+	if (!Program_Repository->Load_Exercise_Titles(exercise_ids, titles))
+	{
+		Fail_Workout_Preparation();
+		return;
+	}
+	for (const QString &exercise_id : exercise_ids)
+	{
+		if (!titles.contains(exercise_id))
+			Missing_Workout_Exercises.append(exercise_id);
+	}
+	Load_Next_Workout_Exercise();
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Load_Next_Workout_Exercise()
+{
+	if (!Missing_Workout_Exercises.isEmpty())
+	{
+		Workout_Exercise_Request = Exercises_Repository->Load_One(Missing_Workout_Exercises.takeFirst());
+		if (Workout_Exercise_Request > 0)
+			emit changed();
+		else
+			Fail_Workout_Preparation();
+		return;
+	}
+
+	const QVariantList plan = std::exchange(Workout_Plan, {});
 	emit workoutReady(Draft_Id, Workout_Week, Workout_Day, Draft.value("name").toString(), plan);
+	emit changed();
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Handle_Workout_Exercise(int in_request_id, const QString &in_exercise_id)
+{
+	if (in_request_id != Workout_Exercise_Request)
+		return;
+
+	Workout_Exercise_Request = 0;
+	// Для записи подхода нужна строка в exercises, которую использует внешний ключ SQLite.
+	QHash<QString, QString> titles;
+	if (!Program_Repository->Load_Exercise_Titles({in_exercise_id}, titles) || !titles.contains(in_exercise_id))
+	{
+		Fail_Workout_Preparation();
+		return;
+	}
+	Load_Next_Workout_Exercise();
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Fail_Workout_Preparation()
+{
+	Missing_Workout_Exercises.clear();
+	Workout_Plan.clear();
+	Error_Key = "workout_exercises_unavailable";
 	emit changed();
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -256,11 +575,20 @@ void Avm_Server_Programs::Send_Read(EOperation in_operation, const QString &in_p
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::Send_Post(EOperation in_operation, const QString &in_path, const QJsonObject &in_body)
 {
+	Send_Mutation(in_operation, "POST", in_path, in_body);
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Send_Mutation(EOperation in_operation, const QByteArray &in_method, const QString &in_path,
+                                        const QJsonObject &in_body)
+{
 	SHttp_Request request;
-	request.Method = "POST";
+	request.Method = in_method;
 	request.Path = in_path;
-	request.Body = QJsonDocument(in_body).toJson(QJsonDocument::Compact);
-	request.Headers.insert("Content-Type", "application/json");
+	if (in_method != "DELETE")
+	{
+		request.Body = QJsonDocument(in_body).toJson(QJsonDocument::Compact);
+		request.Headers.insert("Content-Type", "application/json");
+	}
 	Operation = in_operation;
 	Request_Id = Session->Send_Authed(request);
 	Error_Key = Request_Id > 0 ? QString() : QString("auth_required");
@@ -269,6 +597,12 @@ void Avm_Server_Programs::Send_Post(EOperation in_operation, const QString &in_p
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_response)
 {
+	if (in_id > 0 && in_id == Local_Request)
+	{
+		Local_Request = 0;
+		Handle_Local_Save(in_response);
+		return;
+	}
 	if (in_id != Request_Id)
 		return;
 	Request_Id = 0;
@@ -289,29 +623,49 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 		loadDraft(Draft_Id);
 		return;
 	}
+	else if (Operation == EOperation::Delete)
+	{
+		if (!Program_Repository->Remove_Server_Link(Session->User_ID(), Draft_Id))
+		{
+			Error_Key = "program_save_local_failed";
+			emit changed();
+			return;
+		}
+		Draft.clear();
+		Draft_Id.clear();
+		emit draftDeleted();
+		loadDrafts();
+		return;
+	}
 	else if (Operation == EOperation::List)
 	{
 		if (!in_response.JSON.isArray())
 			Error_Key = "undefined_error";
 		else
 		{
+			Drafts.clear();
 			for (const QJsonValue &value : in_response.JSON.array())
 			{
 				const QJsonObject row = value.toObject();
 				const QString state = row.value("state").toString();
-				if ((state == "in_progress" || (row.value("source_kind").toString() == "default" &&
-				                                (state == "draft" || state == "needs_measurement"))) &&
+				if ((state == "in_progress" || state == "draft" || state == "needs_measurement" ||
+				     state == "finished") &&
 				    !Wire_ID(row.value("id").toString()).isEmpty())
 					Drafts.append(row.toVariantMap());
 			}
+			Server_List_Loaded = true;
+			Program_Repository->Save_Server_Catalog(Session->User_ID(), Drafts);
+			emit syncChanged();
 		}
 	}
 	else
 	{
 		const QJsonObject row = in_response.JSON.object();
 		const QString id = Wire_ID(row.value("id").toString());
-		if (id.isEmpty() || ((Operation == EOperation::Detail || Operation == EOperation::Start) && id != Draft_Id) ||
-		    !row.value("required_measurements").isArray())
+		if (id.isEmpty() ||
+		    ((Operation == EOperation::Detail || Operation == EOperation::Start || Operation == EOperation::Finish) &&
+		     id != Draft_Id) ||
+		    !Has_Valid_Requirements(row))
 			Error_Key =
 			    Operation == EOperation::Create ? QString("program_create_unconfirmed") : QString("undefined_error");
 		else
@@ -328,14 +682,130 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 	emit changed();
 }
 //-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Handle_Local_Save(const SHttp_Response &in_response)
+{
+	const QJsonObject row = in_response.JSON.object();
+	const QString id = Wire_ID(row.value("id").toString());
+	const int status = in_response.HTTP_Status_Code;
+	const bool retry = status == 0 || status == 408 || status == 429 || status >= 500;
+	if (Local_Operation == EOperation::Delete_Local)
+	{
+		if (in_response.Success || status == 404)
+		{
+			if (!Program_Repository->Clear_Server_Deletion(Local_Account, Local_Server_Id))
+			{
+				Finish_Local_Save("program_save_local_failed");
+				return;
+			}
+			Drafts.removeIf([this](const QVariant &in_row)
+			                { return Wire_ID(in_row.toMap().value("id").toString()) == Local_Server_Id; });
+			Program_Repository->Save_Server_Catalog(Local_Account, Drafts);
+			Finish_Local_Save({});
+			emit changed();
+		}
+		else
+		{
+			if (in_response.Error.Key() == "program_not_draft")
+			{
+				Program_Repository->Clear_Server_Deletion(Local_Account, Local_Server_Id);
+				emit changed();
+			}
+			Finish_Local_Save(in_response.Error.Key(), retry);
+		}
+		return;
+	}
+	if (Local_Operation == EOperation::Create_Local)
+	{
+		QString linked_id;
+		bool has_link = true;
+		if (in_response.Success && !id.isEmpty() &&
+		    Program_Repository->Load_Server_Link(Local_Program_Id, Local_Account, linked_id, has_link) && !has_link)
+		{
+			// Локальный черновик удалили до того, как завершилось создание серверной копии.
+			const bool queued = Program_Repository->Queue_Server_Deletion(Local_Account, id);
+			Finish_Local_Save(queued ? QString() : QString("program_save_local_failed"));
+			return;
+		}
+		if (in_response.Success && !id.isEmpty() &&
+		    Program_Repository->Resolve_Server_Link(Local_Program_Id, Local_Account, id))
+		{
+			Local_Server_Id = id;
+		}
+		else
+		{
+			const int network_error = in_response.Network_Error_Code;
+			const bool never_sent = network_error == QNetworkReply::ConnectionRefusedError ||
+			                        network_error == QNetworkReply::HostNotFoundError;
+			const bool rejected = never_sent || (status >= 400 && status < 500 && status != 408);
+			if (rejected && Program_Repository->Resolve_Server_Link(Local_Program_Id, Local_Account, {}))
+				Finish_Local_Save(in_response.Error.Key(), never_sent || status == 429);
+			else
+				Finish_Local_Save("program_create_unconfirmed");
+			return;
+		}
+	}
+	else if (!in_response.Success)
+	{
+		Finish_Local_Save(in_response.Error.Key(), retry);
+		return;
+	}
+
+	if (Local_Operation != EOperation::Put_Local)
+	{
+		Send_Local(EOperation::Put_Local, "PUT", "/programs/" + Local_Server_Id + "/structure", Local_Structure);
+		return;
+	}
+
+	if (id != Local_Server_Id || !Has_Valid_Requirements(row))
+	{
+		Finish_Local_Save("undefined_error");
+		return;
+	}
+	if (!Program_Repository->Mark_Server_Revision(Local_Program_Id, Local_Account, Local_Revision))
+	{
+		Finish_Local_Save("program_save_local_failed");
+		return;
+	}
+	Finish_Local_Save({});
+	emit changed();
+	emit localProgramSaved(id);
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Finish_Local_Save(const QString &in_error, bool in_retry)
+{
+	Sync_Error = in_error;
+	if (!in_error.isEmpty() && !in_retry)
+		Skipped_Programs.insert(Local_Program_Id);
+	if (Network)
+		Sync_Timer.start(in_retry ? 15000 : 0);
+	emit syncChanged();
+}
+//-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::Reset_Session()
 {
 	Request_Id = 0;
+	Workout_Exercise_Request = 0;
 	Drafts.clear();
+	if (authenticated())
+		Drafts = Program_Repository->Read_Server_Catalog(Session->User_ID());
 	Draft.clear();
 	Draft_Id.clear();
 	Workout_Plan.clear();
+	Missing_Workout_Exercises.clear();
+	Local_Request = 0;
+	Pending_Count = 0;
+	Server_List_Loaded = false;
+	Sync_Error.clear();
+	Skipped_Programs.clear();
+	Local_Program_Id.clear();
+	Local_Account.clear();
+	Local_Server_Id.clear();
+	Local_Structure = {};
 	Error_Key.clear();
+	Sync_Timer.stop();
+	if (Network && authenticated())
+		Sync_Timer.start(0);
+	emit syncChanged();
 	emit changed();
 	emit accountChanged();
 }

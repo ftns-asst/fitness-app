@@ -164,6 +164,14 @@ TestCase {
         tryCompare(media, "height", Math.round(page.height * 0.55));
         const flick = page.pageFlickable;
         verify(flick.contentHeight - flick.height >= media.height);
+        mouseDrag(page, 8, 710, 0, -610, Qt.LeftButton);
+        tryVerify(() => !flick.moving);
+        verify(page.heroCollapsed, `scroll position ${flick.contentY}, hero ${media.height}`);
+        mouseDrag(page, 8, 260, 0, 230, Qt.LeftButton);
+        tryVerify(() => !flick.moving);
+        verify(flick.contentY < media.height - 10, `scroll position ${flick.contentY}, hero ${media.height}`);
+        verify(media.mapToItem(page, 0, media.height).y > 0);
+
         flick.contentY = media.height * 0.5;
         verify(media.backdropOffset > 0);
         verify(media.backdropOpacity < 1);
@@ -174,13 +182,30 @@ TestCase {
         verify(flick.contentY >= media.height - 1);
         flick.contentY = 0;
         verify(media.mapToItem(page, 0, media.height).y > 0);
+    }
 
-        mouseDrag(page, 300, 450, 0, -165, Qt.LeftButton);
-        tryVerify(() => page.heroCollapsed, 1500, `scroll position ${flick.contentY}, hero ${media.height}`);
-        tryVerify(() => !flick.moving);
-        flick.contentY = media.height;
-        mouseDrag(page, 28, 275, 0, 150, Qt.LeftButton);
-        tryCompare(flick, "contentY", 0);
+    function test_crossingMediaBoundaryDoesNotMoveWorkoutForm() {
+        stub.exercises = [Object.assign({}, stub.exercises[0], {
+                exerciseId: "press"
+            })];
+        const page = createTemporaryObject(pageComponent, testCase, {
+            mediaViewModel: createTemporaryObject(mediaStub, testCase),
+            topInset: 24
+        });
+        const media = findChild(page, "workoutExerciseMedia");
+        const weight = findChild(page, "workoutWeightInput");
+        tryCompare(media, "height", Math.round(page.height * 0.55));
+
+        const flick = page.pageFlickable;
+        const contentHeight = flick.contentHeight;
+        const weightY = weight.mapToItem(flick.contentItem, 0, 0).y;
+        for (const offset of [-12, 0, -8, 5, -12]) {
+            flick.contentY = media.height + offset;
+            compare(page.heroCollapsed, offset >= 0);
+            wait(250);
+            compare(flick.contentHeight, contentHeight, `content height at offset ${offset}`);
+            compare(weight.mapToItem(flick.contentItem, 0, 0).y, weightY, `form position at offset ${offset}`);
+        }
     }
 
     Component {

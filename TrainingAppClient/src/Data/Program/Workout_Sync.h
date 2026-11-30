@@ -21,6 +21,7 @@ class AWorkout_Sync : public QObject
 	Q_PROPERTY(bool loading READ loading NOTIFY changed)
 	Q_PROPERTY(bool hasMore READ hasMore NOTIFY changed)
 	Q_PROPERTY(QString errorKey READ errorKey NOTIFY changed)
+	Q_PROPERTY(QVariantMap syncDiagnostics READ syncDiagnostics NOTIFY changed)
 
 public:
 	AWorkout_Sync(AsSql_Database *in_database, AWorkout_Repository *in_workouts, AsAuth_Session *in_session,
@@ -32,6 +33,7 @@ public:
 	bool loading() const;
 	bool hasMore() const;
 	QString errorKey() const;
+	QVariantMap syncDiagnostics() const;
 
 	Q_INVOKABLE void refreshHistory();
 	Q_INVOKABLE void loadMoreHistory();

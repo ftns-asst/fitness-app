@@ -21,6 +21,7 @@ AppCard {
     property int weeksTotal: 0
     property string startDate: ""
     property bool canEdit: true
+    property bool showStats: true
 
     signal openRequested(string programId)
     signal editRequested(string programId)
@@ -63,6 +64,7 @@ AppCard {
         }
         RowLayout {
             Layout.fillWidth: true
+            visible: row.showStats || row.canEdit
             spacing: Spacing.itemGap
 
             AppButton {
@@ -71,6 +73,7 @@ AppCard {
                 onClicked: row.statsRequested(row.programId)
                 text: qsTr("Статистика")
                 variant: AppButton.Secondary
+                visible: row.showStats
             }
             // Пункт правки показывается только у редактируемой программы:
             // завершённую структуру менять нельзя (§3.1), и кнопка, которая

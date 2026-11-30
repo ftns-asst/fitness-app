@@ -236,6 +236,29 @@ bool AsSql_Database::Migrate()
 		return false;
 	}
 
+	if (version < 14 && (!Execute_SQL("CREATE TABLE IF NOT EXISTS program_server_links ("
+	                                  "local_id TEXT NOT NULL REFERENCES programs(id) ON DELETE CASCADE, "
+	                                  "account_id TEXT NOT NULL, server_id TEXT, PRIMARY KEY(local_id, account_id))") ||
+	                     !Write_Schema_Version(14)))
+	{
+		Database_Handle->rollback();
+		return false;
+	}
+
+	if (version < 15 &&
+	    (!Add_Column_If_Missing("program_server_links", "synced_revision", "INTEGER NOT NULL DEFAULT 0") ||
+	     !Execute_SQL("CREATE TABLE IF NOT EXISTS program_sync_owners (local_user TEXT PRIMARY KEY NOT NULL, "
+	                  "account_id TEXT NOT NULL)") ||
+	     !Execute_SQL("CREATE TABLE IF NOT EXISTS program_sync_deletions (account_id TEXT NOT NULL, "
+	                  "server_id TEXT NOT NULL, PRIMARY KEY(account_id, server_id))") ||
+	     !Execute_SQL("CREATE TABLE IF NOT EXISTS program_sync_catalog (account_id TEXT PRIMARY KEY NOT NULL, "
+	                  "programs_json TEXT NOT NULL)") ||
+	     !Write_Schema_Version(15)))
+	{
+		Database_Handle->rollback();
+		return false;
+	}
+
 	// Каталог упражнений проверяется при каждом открытии, а не только при
 	// создании схемы: базы, созданные до появления каталога, остались бы с
 	// пустой exercises, и создание любой программы молча отвергалось бы FK.
@@ -308,7 +331,7 @@ int AsSql_Database::Get_Current_Schema_Version()
 	// замера в целях. CHECK ключа не ALTER'ится, поэтому goal_targets
 	// пересоздаётся с переносом строк (приём v7 to v8).
 	// v11 — заметки дневника: отдельная запись на пользователя и дату (T3).
-	return 13;
+	return 15;
 }
 //-------------------------------------------------------------------------------------------------------------
 bool AsSql_Database::Ensure_Directory(const QString &in_path)

@@ -12,22 +12,30 @@ bool Has_Program_Identity(const QJsonObject &in_object)
 {
 	return !QUuid(in_object.value("id").toString()).isNull() && !in_object.value("name").toString().trimmed().isEmpty();
 }
-bool Is_Program_Detail(const QJsonObject &in_object)
+bool Normalize_Program_Detail(QJsonObject &in_out_object)
 {
-	const QJsonValue workouts_value = in_object.value("workouts");
-	const int week_count = in_object.value("weeks_count").toInt();
-	if (!Has_Program_Identity(in_object) || !workouts_value.isArray() || week_count < 1 || week_count > 52)
+	const QJsonValue days = in_out_object.value("days");
+	const QJsonValue workouts_value = days.isUndefined() ? in_out_object.value("workouts") : days;
+	const int week_count = in_out_object.value("weeks_count").toInt();
+	if (!Has_Program_Identity(in_out_object) || !workouts_value.isArray() || week_count < 1 || week_count > 52)
 		return false;
 
+	QJsonArray normalized_workouts;
 	const QJsonArray workouts = workouts_value.toArray();
 	for (const QJsonValue &value : workouts)
 	{
-		const QJsonObject workout = value.toObject();
+		QJsonObject workout = value.toObject();
 		const int week = workout.value("week_number").toInt();
-		const QJsonObject workout_template = workout.value("template").toObject();
+		const QJsonValue deployed_template = workout.take("workout_template");
+		const QJsonObject workout_template =
+		    (deployed_template.isUndefined() ? workout.value("template") : deployed_template).toObject();
 		if (week < 1 || week > week_count || !workout_template.value("exercises").isArray())
 			return false;
+		workout.insert("template", workout_template);
+		normalized_workouts.append(workout);
 	}
+	in_out_object.remove("days");
+	in_out_object.insert("workouts", normalized_workouts);
 	return true;
 }
 } // namespace
@@ -134,10 +142,10 @@ void Avm_Default_Programs::Handle_Response(int in_id, const SHttp_Response &in_r
 	else if (in_id == Detail_Request)
 	{
 		Detail_Request = 0;
-		const QJsonObject object = in_response.JSON.object();
+		QJsonObject object = in_response.JSON.object();
 		if (!in_response.Success)
 			Detail_Error = in_response.Error.Key();
-		else if (!Is_Program_Detail(object))
+		else if (!Normalize_Program_Detail(object))
 			Detail_Error = "undefined_error";
 		else
 			Detail = object.toVariantMap();

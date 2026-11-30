@@ -17,6 +17,7 @@ PageScaffold {
     // Свои программы приходят из Avm_Program_Catalog: группы уже разложены по
     // состояниям, поэтому фильтрация в QML не нужна.
     property var catalog: typeof ProgramCatalogVM !== "undefined" ? ProgramCatalogVM : null
+    property var serverPrograms: typeof ServerProgramsVM !== "undefined" ? ServerProgramsVM : null
     // ViewModel и владелец передаются снаружи; маршрут редактора обрабатывает templateCreated.
     property var templateVM: null
     property string templateUserId: typeof AppContext !== "undefined" && AppContext !== null ? AppContext.currentUserId : ""
@@ -24,26 +25,30 @@ PageScaffold {
 
     readonly property bool hasCatalog: page.catalog !== undefined && page.catalog !== null
     readonly property bool hasPrograms: page.hasCatalog && page.catalog.hasPrograms
+    readonly property var remotePrograms: page.serverPrograms ? page.serverPrograms.unlinkedPrograms || [] : []
     readonly property bool failed: page.hasCatalog && page.catalog.errorKey !== ""
-    readonly property int programCount: page.hasPrograms ? page.catalog.active_list.count + page.catalog.draft_list.count + page.catalog.finished_list.count : 0
+    readonly property int programCount: (page.hasPrograms ? page.catalog.active_list.count + page.catalog.draft_list.count + page.catalog.finished_list.count : 0) + remotePrograms.length
     // Три группы каталога одним списком: порядок «активная → черновики →
     // завершённые» задаётся здесь, а не тремя повторами разметки.
     readonly property var programGroups: [
         {
             label: qsTr("Активная"),
-            model: page.hasPrograms ? page.catalog.active_list : null
+            model: page.hasPrograms ? page.catalog.active_list : null,
+            remote: page.remotePrograms.filter(program => program.state === "in_progress")
         },
         {
             label: qsTr("Черновики и пауза"),
-            model: page.hasPrograms ? page.catalog.draft_list : null
+            model: page.hasPrograms ? page.catalog.draft_list : null,
+            remote: page.remotePrograms.filter(program => program.state === "draft" || program.state === "needs_measurement")
         },
         {
             label: qsTr("Завершённые"),
-            model: page.hasPrograms ? page.catalog.finished_list : null
+            model: page.hasPrograms ? page.catalog.finished_list : null,
+            remote: page.remotePrograms.filter(program => program.state === "finished")
         }
     ]
 
-    caption: page.segment === 0 ? (page.hasPrograms ? qsTr("%1 в каталоге").arg(page.programCount) : qsTr("Свои программы и шаблоны")) : page.segment === 1 ? qsTr("PSMF — личный редактируемый снимок") : ""
+    caption: page.segment === 0 ? (page.programCount > 0 ? qsTr("Программ: %1").arg(page.programCount) : "") : page.segment === 1 ? qsTr("PSMF — личный редактируемый снимок") : ""
     title: qsTr("Программы")
 
     signal createRequested
@@ -52,12 +57,19 @@ PageScaffold {
     signal openRequested(string programId)
     signal statsRequested(string programId)
     signal defaultProgramRequested(string programId)
-    signal serverDraftsRequested
+    signal remoteProgramRequested(string programId)
 
     Component.onCompleted: page.reload()
-    onVisibleChanged: {
-        if (visible)
-            page.reload();
+    onPageActiveChanged: {
+        if (pageActive)
+            reload();
+    }
+    Connections {
+        target: page.serverPrograms
+        function onAccountChanged() {
+            if (page.pageActive)
+                page.reload();
+        }
     }
 
     function currentUserId() {
@@ -65,10 +77,10 @@ PageScaffold {
     }
 
     function reload() {
-        if (!page.hasCatalog)
-            return;
-
-        page.catalog.reload(page.currentUserId());
+        if (page.hasCatalog)
+            page.catalog.reload(page.currentUserId());
+        if (page.serverPrograms && page.serverPrograms.authenticated)
+            page.serverPrograms.loadDrafts();
     }
 
     SegmentedControl {
@@ -88,7 +100,6 @@ PageScaffold {
         width: parent.width
 
         onProgramRequested: programId => page.defaultProgramRequested(programId)
-        onServerDraftsRequested: page.serverDraftsRequested()
     }
 
     // — «Мои»: активная, черновики и пауза, завершённые —
@@ -102,7 +113,7 @@ PageScaffold {
         // Пустой каталог: одна карточка с приглашением, а не пустой экран.
         AppCard {
             spacing: Spacing.itemGap
-            visible: page.hasPrograms === false
+            visible: page.programCount === 0
             width: parent.width
 
             Label {
@@ -135,7 +146,7 @@ PageScaffold {
                 required property var modelData
 
                 spacing: Spacing.listGap
-                visible: modelData.model !== null && modelData.model.count > 0
+                visible: (modelData.model !== null && modelData.model.count > 0) || modelData.remote.length > 0
                 width: parent.width
 
                 Label {
@@ -162,6 +173,25 @@ PageScaffold {
                         onStatsRequested: programId => page.statsRequested(programId)
                     }
                 }
+                Repeater {
+                    model: modelData.remote
+
+                    delegate: CatalogProgramRow {
+                        required property var modelData
+
+                        objectName: "receivedProgramRow"
+                        canEdit: false
+                        showStats: false
+                        goal: modelData.goal === "fat_loss" ? "fatLoss" : modelData.goal || ""
+                        programId: modelData.id
+                        programState: modelData.state === "in_progress" ? "active" : modelData.state === "finished" ? "completed" : "draft"
+                        title: modelData.name || ""
+                        weeksTotal: modelData.weeks_count || 0
+                        width: parent.width
+
+                        onOpenRequested: id => page.remoteProgramRequested(id)
+                    }
+                }
             }
         }
 
@@ -169,7 +199,7 @@ PageScaffold {
             objectName: "programsCreateButton"
             text: qsTr("Создать программу")
             variant: AppButton.Secondary
-            visible: page.hasPrograms
+            visible: page.programCount > 0
             width: parent.width
 
             onClicked: page.createRequested()

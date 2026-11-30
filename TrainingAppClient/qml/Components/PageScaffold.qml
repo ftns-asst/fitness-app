@@ -40,7 +40,8 @@ Rectangle {
     property Component scrollHero: null
     property bool heroExtendsToTop: false
     property real heroOverlap: 0
-    readonly property bool heroCollapsed: heroOverlap > 0 && heroLoader.height > 0 && flick.contentY >= heroLoader.height - 1
+    readonly property bool heroCollapsed: heroOverlap > 0 && heroLoader.height > 0 && heroScrollOffset >= heroLoader.height - 1
+    readonly property real heroScrollOffset: Math.max(0, flick.contentY - flick.originY + flick.topMargin)
     property Component collapsedHeroContent: null
     property Component scrollHeader: null
     readonly property var pageFlickable: scrollViewLoader.item !== null ? scrollViewLoader.item : flick
@@ -264,7 +265,6 @@ Rectangle {
     }
     Flickable {
         id: flick
-        property real heroDragStart: -1
         visible: scaffold.scrollViewComponent === null
 
         ScrollIndicator.vertical: Theme.touchPlatform ? touchIndicator : null
@@ -295,29 +295,6 @@ Rectangle {
         // Ступенчатость на 120 Гц не видна, а кадр дешевле.
         pixelAligned: true
         topMargin: scaffold.heroExtendsToTop ? 0 : Spacing.safeGap
-
-        onDragStarted: {
-            settleHero.stop();
-            heroDragStart = scaffold.heroOverlap > 0 ? contentY : -1;
-        }
-        onMovementEnded: {
-            const start = heroDragStart;
-            heroDragStart = -1;
-            const end = heroLoader.height;
-            if (start < 0 || scaffold.heroOverlap <= 0 || contentY <= 0 || contentY >= end)
-                return;
-            const travel = Math.min(96, end * 0.25);
-            settleHero.to = contentY >= (start < end / 2 ? travel : end - travel) ? end : 0;
-            settleHero.restart();
-        }
-
-        NumberAnimation {
-            id: settleHero
-            target: flick
-            property: "contentY"
-            duration: Theme.pageTransitionDuration
-            easing.type: Easing.OutCubic
-        }
 
         // Десктоп: привычный скроллбар. Touch: только транзиентный индикатор
         // (у ScrollIndicator нет policy, поэтому на десктопе он не подключается).
@@ -368,22 +345,6 @@ Rectangle {
             x: heroLoader.active ? Spacing.screenPadding : 0
             y: heroLoader.height > 0 ? heroLoader.height + (scaffold.heroOverlap > 0 ? -scaffold.heroOverlap : Spacing.sectionGap) : 0
             width: flick.width - 2 * x
-
-            Loader {
-                active: scaffold.collapsedHeroContent !== null
-                sourceComponent: scaffold.collapsedHeroContent
-                width: bodyColumn.width
-                height: scaffold.heroCollapsed && item ? scaffold.topInset + scaffold.heroOverlap + item.implicitHeight : 0
-                visible: height > 0
-                clip: true
-
-                Behavior on height {
-                    NumberAnimation {
-                        duration: Theme.selectionDuration
-                        easing.type: Easing.OutCubic
-                    }
-                }
-            }
         }
     }
     Rectangle {
@@ -392,7 +353,37 @@ Rectangle {
         anchors.top: parent.top
         height: scaffold.topInset
         color: Theme.background
-        opacity: Math.max(0, Math.min(1, flick.contentY / Math.max(1, heroLoader.height)))
+        opacity: Math.min(1, scaffold.heroScrollOffset / Math.max(1, heroLoader.height))
         visible: scaffold.heroExtendsToTop && height > 0 && opacity > 0
+    }
+    // Компактная шапка лежит над Flickable, чтобы её появление не меняло
+    // позицию формы и границы прокрутки посреди жеста.
+    Rectangle {
+        id: compactHero
+
+        readonly property real fadeDistance: Math.max(1, Math.min(2 * Spacing.itemGap, heroLoader.height))
+        readonly property real revealOffset: heroLoader.height - height - scaffold.heroOverlap - fadeDistance
+
+        anchors.left: flick.left
+        anchors.right: flick.right
+        anchors.top: flick.top
+        color: scaffold.color
+        enabled: opacity >= 1
+        height: (toolbar.item ? toolbar.item.implicitHeight : 0) + toolbar.anchors.topMargin + Spacing.safeGap
+        opacity: Math.max(0, Math.min(1, (scaffold.heroScrollOffset - Math.max(0, revealOffset)) / fadeDistance))
+        visible: flick.visible && toolbar.active && heroLoader.height > 0 && opacity > 0
+
+        Loader {
+            id: toolbar
+
+            active: scaffold.heroOverlap > 0 && scaffold.collapsedHeroContent !== null
+            anchors.left: parent.left
+            anchors.leftMargin: Spacing.screenPadding
+            anchors.right: parent.right
+            anchors.rightMargin: Spacing.screenPadding
+            anchors.top: parent.top
+            anchors.topMargin: (scaffold.heroExtendsToTop ? scaffold.topInset : 0) + Spacing.safeGap
+            sourceComponent: scaffold.collapsedHeroContent
+        }
     }
 }

@@ -332,11 +332,14 @@ SwipePopup {
                     spacing: Spacing.listGap
 
                     CompactStepper {
+                        id: setsInput
+
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
                         from: 1
                         label: qsTr("Подходы")
+                        objectName: "exerciseSets"
                         step: 1
                         to: 20
                         value: picker.pickedSets
@@ -346,12 +349,15 @@ SwipePopup {
                         }
                     }
                     CompactStepper {
+                        id: weightInput
+
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
-                        decimals: 1
+                        decimals: 2
                         from: 0
                         label: qsTr("Вес, кг")
+                        objectName: "exerciseWeight"
                         step: 2.5
                         to: 200
                         value: picker.pickedWeight
@@ -365,6 +371,8 @@ SwipePopup {
                     Layout.fillWidth: true
                     spacing: Spacing.listGap
                     CompactStepper {
+                        id: repsMinInput
+
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
@@ -379,6 +387,8 @@ SwipePopup {
                         }
                     }
                     CompactStepper {
+                        id: repsMaxInput
+
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 1
@@ -403,7 +413,7 @@ SwipePopup {
             Layout.fillWidth: true
             visible: addPanel.hasSelection
             objectName: "exercisePickerAdd"
-            enabled: addPanel.hasSelection && picker.pickedRepsMin > 0 && picker.pickedRepsMax >= picker.pickedRepsMin
+            enabled: addPanel.hasSelection && setsInput.inputValid && weightInput.inputValid && repsMinInput.inputValid && repsMaxInput.inputValid && picker.pickedRepsMin > 0 && picker.pickedRepsMax >= picker.pickedRepsMin
             onClicked: picker.picked(addPanel.selectedId, addPanel.selectedTitle, picker.pickedWeight, picker.pickedSets, picker.pickedRepsMin, picker.pickedRepsMax)
             text: picker.confirmText
             variant: AppButton.Primary

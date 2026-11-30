@@ -153,8 +153,7 @@ void AAuth_Session_Test::expiredAccessTriggersSingleRefreshAndRetriesOnce()
 	QVERIFY(session.Restore_From_Store());
 
 	server.Enqueue_Response(JSON_Response(401, "{\"key\":\"token_expired\",\"message\":\"access expired\"}"));
-	server.Enqueue_Response(
-	    JSON_Response(200, "{\"tokens\":{\"access_token\":\"new-access\",\"refresh_token\":\"new-refresh\"}}"));
+	server.Enqueue_Response(JSON_Response(200, "{\"access_token\":\"new-access\",\"refresh_token\":\"new-refresh\"}"));
 	server.Enqueue_Response(JSON_Response(200, "{\"id\":\"user-1\",\"email\":\"user@example.com\"}"));
 
 	int request_id = session.Send_Authed(Authed_Get("users/user-1"));

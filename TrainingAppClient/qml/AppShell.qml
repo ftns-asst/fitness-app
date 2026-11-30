@@ -529,7 +529,9 @@ Item {
                 onOpenRequested: programId => shell.openProgramOverview(programId)
                 onProfileActionRequested: shell.openProfile()
                 onStatsRequested: programId => shell.openProgramStats(programId)
-                onServerDraftsRequested: shell.pushPage(serverProgramsComponent)
+                onRemoteProgramRequested: id => shell.pushPage(serverProgramsComponent, {
+                        initialProgramId: id
+                    })
             }
             ExercisesPage {
                 pageActive: SwipeView.isCurrentItem && pages.depth === 1

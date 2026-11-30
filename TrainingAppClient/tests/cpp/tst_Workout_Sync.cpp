@@ -1,10 +1,12 @@
 #include "Data/Auth/Auth_Session.h"
 #include "Data/Database/Sql_Database.h"
+#include "Data/Exercises/Exercises_Repository.h"
 #include "Data/Network/Network_Monitor.h"
 #include "Data/Program/Program_Repository.h"
 #include "Data/Program/Workout_Repository.h"
 #include "Data/Program/Workout_Sync.h"
 #include "Domain/Workout_Logger.h"
+#include "Presentation/Server_Programs_VM.h"
 #include "Presentation/Workout_VM.h"
 #include "Support/Test_Http_Server.h"
 
@@ -199,14 +201,64 @@ void AWorkout_Sync_Test::syncsServerProgramDayAfterRestart()
 	AsSql_Database database;
 	const QString path = directory.filePath("program-workout-sync.sqlite");
 	QVERIFY(database.Open(path));
-	QVERIFY(Insert_Exercise(database));
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	AsToken_Store tokens(0);
+	AsAuth_Session session(&http, &tokens);
+	QVERIFY(session.Adopt_Session({Owner, "access", "refresh", {}, {}}));
+
 	QString workout_id;
 	{
+		AExercises_Repository exercises(&http, &session, &database);
 		AProgram_Repository programs(&database);
+		Avm_Server_Programs server_programs(&session, &exercises, &programs);
+		const QJsonObject planned_exercise{
+		    {"exercise_id", Exercise}, {"sets", 2}, {"target_reps", 6}, {"target_weight_kg", 62.5}};
+		const QJsonArray days{QJsonObject{{"day_of_week", 4}, {"exercises", QJsonArray{planned_exercise}}}};
+		const QJsonObject program{{"id", program_id},
+		                          {"name", "Press day"},
+		                          {"state", "in_progress"},
+		                          {"required_measurements", QJsonArray{}},
+		                          {"weeks", QJsonArray{QJsonObject{{"week_number", 2}, {"days", days}}}}};
+		STest_Http_Response reply;
+		reply.Body = QJsonDocument(program).toJson();
+		server.Enqueue_Response(reply);
+		server_programs.loadDraft(program_id);
+		QTRY_COMPARE(server_programs.draft().value("id").toString(), program_id);
+		QSignalSpy ready(&server_programs, &Avm_Server_Programs::workoutReady);
+
+		reply.Status_Code = 404;
+		reply.Body = R"({"key":"not_found"})";
+		server.Enqueue_Response(reply);
+		server_programs.prepareWorkout(2, 4);
+		QVERIFY(server_programs.busy());
+		QTRY_VERIFY(!server_programs.busy());
+		QVERIFY(ready.isEmpty());
+		QCOMPARE(server_programs.errorKey(), QString("workout_exercises_unavailable"));
+
+		reply.Status_Code = 200;
+		reply.Body = QJsonDocument(QJsonObject{{"id", Exercise},
+		                                       {"name", "Press"},
+		                                       {"muscle_groups", QJsonArray{"chest"}},
+		                                       {"equipment", QJsonArray{"barbell"}},
+		                                       {"created_at", "2026-11-01T00:00:00Z"}})
+		                 .toJson();
+		server.Enqueue_Response(reply);
+		server_programs.prepareWorkout(2, 4);
+		QTRY_COMPARE(ready.size(), 1);
+		QCOMPARE(server.Request_Count(), 3);
+		QCOMPARE(server.Request_At(2).Target, QByteArray("/api/v1/exercises/") + Exercise.toUtf8());
+		QCOMPARE(server.Request_At(2).Headers.value("authorization"), QByteArray("Bearer access"));
+		const QVariantList prepared_plan = ready.takeFirst().at(4).toList();
+		server_programs.prepareWorkout(2, 4);
+		QCOMPARE(ready.size(), 1);
+		QCOMPARE(server.Request_Count(), 3);
+
 		AWorkout_Repository workouts(&database);
 		AsWorkout_Logger logger(&workouts, &programs);
 		Avm_Workout vm(&logger, &workouts, &programs);
-		QVERIFY(vm.startServerDay(Owner, "2026-11-24", program_id, 2, 4, "Press day", Plan()));
+		QVERIFY(vm.startServerDay(Owner, "2026-11-24", program_id, 2, 4, "Press day", prepared_plan));
 		workout_id = vm.sessionId();
 		QVERIFY(vm.saveSet(0, 1, 65, 7));
 	}
@@ -223,19 +275,14 @@ void AWorkout_Sync_Test::syncsServerProgramDayAfterRestart()
 	QVERIFY(vm.saveSet(0, 2, 65, 6));
 	QVERIFY(vm.finish());
 
-	ATest_Http_Server server;
-	QVERIFY(server.Start());
-	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
-	AsToken_Store tokens(0);
-	AsAuth_Session session(&http, &tokens);
 	AsNetwork_Monitor network(0, false);
 	network.Update_State(QNetworkInformation::Reachability::Disconnected, false, true);
 	AWorkout_Sync sync(&database, &workouts, &session, &network);
-	QVERIFY(session.Adopt_Session({Owner, "access", "refresh", {}, {}}));
 	sync.Flush();
-	QCOMPARE(server.Request_Count(), 0);
+	QCOMPARE(server.Request_Count(), 3);
 	QVERIFY(sync.history().isEmpty());
 	QJsonObject payload;
+	int upload_count = 0;
 	connect(&server, &ATest_Http_Server::requestReceived, this,
 	        [&]
 	        {
@@ -244,6 +291,7 @@ void AWorkout_Sync_Test::syncsServerProgramDayAfterRestart()
 		        reply.Body = "[]";
 		        if (request.Method == "PUT")
 		        {
+			        ++upload_count;
 			        QCOMPARE(request.Target, QByteArray("/api/v1/workouts/") + workout_id.toUtf8());
 			        payload = QJsonDocument::fromJson(request.Body).object();
 			        reply.Status_Code = 201;
@@ -262,6 +310,7 @@ void AWorkout_Sync_Test::syncsServerProgramDayAfterRestart()
 	QCOMPARE(exercise.value("target_reps").toInt(), 6);
 	QCOMPARE(exercise.value("target_weight_kg").toDouble(), 62.5);
 	QCOMPARE(exercise.value("sets").toArray().size(), 2);
+	QCOMPARE(upload_count, 1);
 	QVERIFY(sync.history().isEmpty());
 }
 //-------------------------------------------------------------------------------------------------------------

@@ -4,8 +4,7 @@ import QtQuick.Layouts
 import TrainingAppClient
 
 // Компактный степпер «− значение +» для мини-окон: крупные круглые кнопки
-// (touchMin), значение по центру, подпись сверху. Удержание кнопки повторяет
-// шаг; значение при смене коротко «подпрыгивает» — изменение видно без чтения.
+// (touchMin), редактируемое значение по центру и шаг с автоповтором.
 ColumnLayout {
     id: stepper
 
@@ -13,20 +12,41 @@ ColumnLayout {
     property real from: 0
     property string label: ""
     property real step: 1
-    property string suffix: ""
     property real to: 100
     property real value: 0
+    readonly property bool inputValid: !valueInput.activeFocus || acceptsValue(readValue(valueInput.text))
+    readonly property var numberPattern: decimals > 0 ? new RegExp("^\\d+(?:[.,]\\d{1," + decimals + "})?$") : /^\d+$/
 
     signal edited(real value)
 
     function change(delta) {
+        valueInput.focus = false;
         const next = Math.min(stepper.to, Math.max(stepper.from, Math.round((stepper.value + delta) * 1000) / 1000));
 
         if (next !== stepper.value)
             stepper.edited(next);
     }
 
+    function showValue() {
+        valueInput.text = String(Number(stepper.value.toFixed(stepper.decimals))).replace(".", Qt.locale().decimalPoint);
+    }
+
+    function readValue(text) {
+        return numberPattern.test(text) ? Number(text.replace(",", ".")) : NaN;
+    }
+
+    function acceptsValue(number) {
+        return number >= from && number <= to;
+    }
+
     spacing: 4
+    Component.onCompleted: showValue()
+    onValueChanged: {
+        if (!valueInput.activeFocus) {
+            showValue();
+            bump.restart();
+        }
+    }
 
     Label {
         Layout.fillWidth: true
@@ -46,16 +66,43 @@ ColumnLayout {
 
             onActivated: stepper.change(-stepper.step)
         }
-        Label {
-            id: valueLabel
+        AppInput {
+            id: valueInput
 
+            Accessible.name: stepper.label
             Layout.fillWidth: true
+            Layout.preferredHeight: Theme.touchMin
             Layout.minimumWidth: 0
-            color: Theme.textPrimary
-            elide: Text.ElideRight
-            font: Typography.sectionTitle
+            font: Typography.bodyStrong
             horizontalAlignment: Text.AlignHCenter
-            text: Number(stepper.value).toFixed(stepper.decimals) + stepper.suffix
+            inputMethodHints: stepper.decimals > 0 ? Qt.ImhFormattedNumbersOnly : Qt.ImhDigitsOnly
+            invalid: !stepper.inputValid
+            leftPadding: 2
+            objectName: "stepperInput"
+            rightPadding: 2
+            selectByMouse: true
+
+            validator: RegularExpressionValidator {
+                regularExpression: stepper.numberPattern
+            }
+            onActiveFocusChanged: {
+                if (activeFocus) {
+                    bump.stop();
+                    scale = 1;
+                    selectAll();
+                } else {
+                    stepper.showValue();
+                }
+            }
+            onAccepted: {
+                focus = false;
+                Qt.inputMethod.hide();
+            }
+            onTextEdited: {
+                const number = stepper.readValue(text);
+                if (stepper.acceptsValue(number) && number !== stepper.value)
+                    stepper.edited(number);
+            }
 
             // «Подпрыгивание» при смене значения.
             SequentialAnimation {
@@ -65,18 +112,17 @@ ColumnLayout {
                     duration: 70
                     easing.type: Easing.OutCubic
                     property: "scale"
-                    target: valueLabel
+                    target: valueInput
                     to: 1.14
                 }
                 NumberAnimation {
                     duration: 110
                     easing.type: Easing.OutBack
                     property: "scale"
-                    target: valueLabel
+                    target: valueInput
                     to: 1.0
                 }
             }
-            onTextChanged: bump.restart()
         }
         StepperButton {
             glyph: "+"

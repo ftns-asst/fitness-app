@@ -71,6 +71,20 @@ public:
 	// внутренний идентификатор; собственный репозиторий упражнений появится
 	// в фазе B (issue 23), пока нужен только этот срез данных.
 	bool Load_Exercise_Titles(const QVector<QString> &in_exercise_ids, QHash<QString, QString> &out_titles);
+	bool Load_Server_Link(const QString &in_local_id, const QString &in_account, QString &out_id, bool &out_exists);
+	bool Reserve_Server_Link(const QString &in_local_id, const QString &in_account);
+	bool Resolve_Server_Link(const QString &in_local_id, const QString &in_account, const QString &in_id);
+	bool Remove_Server_Link(const QString &in_account, const QString &in_server_id);
+	bool Claim_Program_Sync_Owner(const QString &in_local_user, const QString &in_account);
+	QStringList Pending_Server_Programs(const QString &in_local_user, const QString &in_account);
+	QStringList Linked_Server_Ids(const QString &in_account);
+	int Unconfirmed_Server_Creates(const QString &in_account);
+	bool Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision);
+	QStringList Pending_Server_Deletions(const QString &in_account);
+	bool Clear_Server_Deletion(const QString &in_account, const QString &in_server_id);
+	bool Queue_Server_Deletion(const QString &in_account, const QString &in_server_id);
+	QVariantList Read_Server_Catalog(const QString &in_account);
+	bool Save_Server_Catalog(const QString &in_account, const QVariantList &in_programs);
 
 	// Запись. Created_At/Updated_At штампуются репозиторием, если пусты.
 	// Insert_Program пишет журнал с ревизией in_program.Revision.
@@ -108,7 +122,11 @@ public:
 	// ревизий) снимает каскад FK (`02-program-model.md` §3.2).
 	bool Delete_Draft(const QString &in_program_id);
 
+signals:
+	void programsChanged();
+
 private:
+	bool Commit_Program_Change();
 	bool Update_Program_Clock(const QString &in_program_id);
 	bool Insert_Program_Full_Internal(const SProgram &in_program, const QVector<SGoal_Target> &in_targets,
 	                                  const QVector<SProgram_Day> &in_days, const QVector<SDay_Exercise> &in_exercises,

@@ -178,7 +178,6 @@ bool AsApp_Context::Initialize(const QStringList &in_arguments, QSettings &in_se
 	// поверх HTTP-клиента и token store (issue 7).
 	Token_Store_Instance = new AsToken_Store(SQL_Database_Instance, this);
 	Auth_Session_Instance = new AsAuth_Session(HTTP_Client_Instance, Token_Store_Instance, this);
-	Server_Programs_VM_Instance = new Avm_Server_Programs(Auth_Session_Instance, this);
 
 	// Auth-интеграция (issue 8): репозиторий и ViewModel поверх тех же
 	// зависимостей; QML остаётся на mock до снятия backend-блокеров.
@@ -268,6 +267,9 @@ void AsApp_Context::Seed_Demo_Data(const QStringList &in_arguments)
 void AsApp_Context::Create_Program_Stack()
 {
 	Program_Repository_Instance = new AProgram_Repository(SQL_Database_Instance, this);
+	Server_Programs_VM_Instance = new Avm_Server_Programs(Auth_Session_Instance, Exercises_Repository_Instance,
+	                                                      Program_Repository_Instance, this);
+	Server_Programs_VM_Instance->Enable_Background_Sync(Network_Monitor_Instance, Current_User_Id);
 	Rule_Repository_Instance = new ARule_Repository(SQL_Database_Instance, this);
 	Measurement_Repository_Instance = new AMeasurement_Repository(SQL_Database_Instance, this);
 	Stats_Repository_Instance = new AStats_Repository(SQL_Database_Instance, this);
@@ -362,6 +364,8 @@ void AsApp_Context::Destroy_Stack()
 	Measurement_Repository_Instance = 0;
 	delete Rule_Repository_Instance;
 	Rule_Repository_Instance = 0;
+	delete Server_Programs_VM_Instance;
+	Server_Programs_VM_Instance = 0;
 	delete Program_Repository_Instance;
 	Program_Repository_Instance = 0;
 
@@ -390,8 +394,6 @@ void AsApp_Context::Destroy_Stack()
 	Auth_VM_Instance = 0;
 	delete Auth_Repository_Instance;
 	Auth_Repository_Instance = 0;
-	delete Server_Programs_VM_Instance;
-	Server_Programs_VM_Instance = 0;
 	delete Auth_Session_Instance;
 	Auth_Session_Instance = 0;
 	delete Token_Store_Instance;

@@ -36,6 +36,11 @@ PageScaffold {
     readonly property bool avatarVisible: authenticated
     readonly property bool loginButtonVisible: !authenticated
     readonly property bool logoutButtonVisible: authenticated
+    readonly property var networkDiagnostics: typeof NetworkMonitor !== "undefined" ? NetworkMonitor : null
+    readonly property var programsDiagnostics: typeof ServerProgramsVM !== "undefined" && ServerProgramsVM ? ServerProgramsVM.syncDiagnostics : ({})
+    readonly property var workoutDiagnostics: typeof WorkoutSyncVM !== "undefined" && WorkoutSyncVM ? WorkoutSyncVM.syncDiagnostics : ({})
+    readonly property var exercisesDiagnostics: typeof ExercisesVM !== "undefined" ? ExercisesVM : null
+    readonly property var templatesDiagnostics: typeof DefaultProgramsVM !== "undefined" ? DefaultProgramsVM : null
 
     signal loginRequested
     signal logoutRequested
@@ -60,6 +65,35 @@ PageScaffold {
             return qsTr("Обновляем профиль…");
         return viewModel.errorText || (viewModel.fromCache ? qsTr("Сохранённые данные профиля") : "");
     }
+    function diagnosticsText() {
+        const programs = programsDiagnostics;
+        const workouts = workoutDiagnostics;
+        const exercises = exercisesDiagnostics;
+        const online = networkDiagnostics ? networkDiagnostics.status : "unknown";
+        const profileRead = !authenticated ? qsTr("требуется вход") : viewModel.loading ? qsTr("загрузка") : viewModel.errorText ? qsTr("ошибка загрузки") : viewModel.fromCache ? qsTr("локальный кэш") : qsTr("данные профиля доступны");
+        const exercisesRead = !exercises ? qsTr("недоступен") : exercises.loading ? qsTr("загрузка") : exercises.errorKey ? qsTr("ошибка загрузки") : exercises.fromCache ? qsTr("%1 из кэша").arg(exercises.exercise_list.count) : qsTr("%1 в текущей выборке").arg(exercises.exercise_list.count);
+        const templates = templatesDiagnostics;
+        const programsRead = programs.loaded ? programs.received : programs.received > 0 ? qsTr("%1 из кэша").arg(programs.received) : "—";
+        const templatesRead = templates && templates.loading ? qsTr("загрузка") : templates && templates.loaded ? templates.programs.length : "—";
+        const rows = [];
+        rows.push(qsTr("Сеть · %1").arg(online));
+        rows.push(qsTr("Профиль · %1 · ожидает отправки: %2").arg(profileRead).arg(viewModel.pendingSync ? 1 : 0));
+        rows.push(qsTr("Мои программы · получено: %1 · ожидает отправки: %2").arg(programsRead).arg(programs.pending || 0));
+        rows.push(qsTr("Тренировки · получено: %1 · ожидает отправки: %2").arg(workouts.received === undefined ? "—" : workouts.received).arg(workouts.pending || 0));
+        rows.push(qsTr("Готовые программы · получено: %1").arg(templatesRead));
+        rows.push(qsTr("Каталог упражнений · %1").arg(exercisesRead));
+        if (viewModel.syncing || programs.uploading || workouts.uploading)
+            rows.push(qsTr("Идёт отправка изменений"));
+        if (programs.errorKey)
+            rows.push(qsTr("Ошибка синхронизации программ · %1").arg(programs.errorKey));
+        if (programs.unconfirmed > 0)
+            rows.push(qsTr("Создание программ без подтверждения · %1").arg(programs.unconfirmed));
+        if (workouts.errorKey)
+            rows.push(qsTr("Ошибка истории тренировок · %1").arg(workouts.errorKey));
+        if (viewModel.syncErrorText)
+            rows.push(qsTr("Ошибка отправки профиля · %1").arg(viewModel.syncErrorText));
+        return rows.join("\n\n");
+    }
     Component.onCompleted: reloadProfile()
     onAuthenticatedChanged: {
         reloadProfile();
@@ -77,6 +111,24 @@ PageScaffold {
     ProfileEditorPopup {
         id: profileEditor
         viewModel: page.viewModel
+    }
+    Dialog {
+        id: diagnosticsDialog
+
+        objectName: "syncDiagnosticsDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        standardButtons: Dialog.Close
+        title: qsTr("Диагностика синхронизации")
+        width: Math.min(page.width - 2 * Spacing.screenPadding, 420)
+
+        contentItem: Label {
+            color: Theme.textSecondary
+            font: Typography.body
+            text: diagnosticsDialog.visible ? page.diagnosticsText() : ""
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+        }
     }
 
     // Профиль открывается поверх вкладок (аватар в шапке), поэтому возврат —
@@ -231,12 +283,12 @@ PageScaffold {
             wrapMode: Text.WordWrap
         }
         AppButton {
-            visible: page.authenticated && Boolean(page.viewModel.errorText || page.viewModel.syncErrorText)
-            text: page.viewModel.syncErrorText ? qsTr("Повторить отправку") : qsTr("Повторить загрузку")
+            visible: page.authenticated && Boolean(page.viewModel.errorText) && !page.viewModel.pendingSync
+            text: qsTr("Повторить загрузку")
             variant: AppButton.Ghost
             enabled: !page.viewModel.loading && !page.viewModel.saving && !page.viewModel.syncing
             width: parent.width
-            onClicked: page.viewModel.syncErrorText ? page.viewModel.retrySync() : page.reloadProfile()
+            onClicked: page.reloadProfile()
         }
         AppButton {
             id: logoutButton
@@ -248,6 +300,14 @@ PageScaffold {
             width: parent.width
 
             onClicked: page.logoutRequested()
+        }
+        AppButton {
+            objectName: "syncDiagnosticsButton"
+            text: qsTr("Диагностика синхронизации")
+            variant: AppButton.Ghost
+            width: parent.width
+
+            onClicked: diagnosticsDialog.open()
         }
     }
 }

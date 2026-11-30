@@ -81,6 +81,16 @@ TestCase {
         compare(requested.count, 0);
         backend.workoutReady("another-program", 2, 4, "Other", []);
         compare(requested.count, 0);
+        backend.busy = true;
+        backend.changed();
+        compare(open.enabled, false);
+        backend.errorKey = "workout_exercises_unavailable";
+        backend.busy = false;
+        backend.changed();
+        compare(page.workoutPending, false);
+        compare(open.enabled, true);
+        open.clicked();
+        compare(backend.requestedDay, [2, 4]);
         const preparedPlan = [
             {
                 exerciseId: "press",
@@ -142,6 +152,8 @@ TestCase {
                 })
 
             signal accountChanged
+            signal changed
+            signal draftDeleted
             signal workoutReady(string programId, int week, int day, string title, var plan)
 
             function prepareWorkout(week, day) {

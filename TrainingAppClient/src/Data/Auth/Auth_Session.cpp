@@ -187,7 +187,13 @@ void AsAuth_Session::Handle_Refresh_Finished(const SHttp_Response &in_response)
 	Refresh_In_Progress = false;
 	Refresh_Transport_Id = 0;
 
-	tokens = in_response.JSON_Valid ? in_response.JSON.object().value("tokens").toObject() : QJsonObject();
+	if (in_response.JSON_Valid)
+	{
+		const QJsonObject root = in_response.JSON.object();
+		tokens = root.value("tokens").toObject();
+		if (tokens.isEmpty())
+			tokens = root;
+	}
 
 	if (in_response.Success && !tokens.value("access_token").toString().isEmpty() &&
 	    !tokens.value("refresh_token").toString().isEmpty())

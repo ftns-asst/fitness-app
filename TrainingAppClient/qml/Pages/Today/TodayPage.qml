@@ -8,6 +8,7 @@ PageScaffold {
     id: page
 
     required property var viewModel
+    property bool soloWorkoutsAvailable: typeof WorkoutSyncVM !== "undefined" && WorkoutSyncVM !== null && WorkoutSyncVM.userId !== ""
 
     // Навигация с главного: «Открыть программу» (день отдыха) ведёт в обзор
     // активной программы, «Перейти к планам» — на вкладку планов, где программу
@@ -31,6 +32,8 @@ PageScaffold {
     // тестах дерева QML). Такие ошибки забивают вывод и маскируют настоящие:
     // в прогоне тестов они давали сотни QWARN на каждый прогон.
     readonly property bool hasModel: page.viewModel !== undefined && page.viewModel !== null
+    readonly property bool hasActiveProgram: page.hasModel && page.viewModel.hasProgram
+    readonly property bool hasPendingWorkout: typeof WorkoutVM !== "undefined" && WorkoutVM !== null && WorkoutVM.hasPending
     readonly property var dashboard: page.hasModel && page.viewModel.dashboard !== undefined ? page.viewModel.dashboard : ({})
 
     caption: page.weekdayLabel()
@@ -126,20 +129,19 @@ PageScaffold {
             }
         }
     }
-    AppButton {
-        width: parent.width
-        visible: page.hasModel && !page.viewModel.hasProgram && typeof WorkoutVM !== "undefined" && WorkoutVM !== null && WorkoutVM.hasPending
-        text: qsTr("Продолжить тренировку")
-        onClicked: page.workoutRequested("")
-    }
-    AppButton {
-        objectName: "soloWorkoutsButton"
-        width: parent.width
-        visible: typeof WorkoutSyncVM !== "undefined" && WorkoutSyncVM !== null && WorkoutSyncVM.userId !== ""
-        text: qsTr("Свободные тренировки")
-        variant: AppButton.Secondary
+    Column {
+        id: noProgramActions
 
-        onClicked: page.soloWorkoutsRequested()
+        spacing: Spacing.itemGap
+        visible: !page.hasActiveProgram && (page.soloWorkoutsAvailable || (page.hasModel && page.hasPendingWorkout))
+        width: parent.width
+
+        AppButton {
+            width: parent.width
+            visible: page.hasModel && page.hasPendingWorkout
+            text: qsTr("Продолжить тренировку")
+            onClicked: page.workoutRequested("")
+        }
     }
     // — Hero: программа, день, срок и главное действие —
     // Карточки-обёртки нет: фон под шапкой и первым блоком — переход акцента в
@@ -150,7 +152,7 @@ PageScaffold {
 
         objectName: "todayHero"
         spacing: Spacing.itemGap
-        visible: page.hasModel && page.viewModel.hasProgram
+        visible: page.hasActiveProgram
         width: parent.width
 
         RowLayout {
@@ -247,12 +249,12 @@ PageScaffold {
 
         AppButton {
             objectName: "todayStartButton"
-            text: typeof WorkoutVM !== "undefined" && WorkoutVM !== null && WorkoutVM.hasPending ? qsTr("Продолжить тренировку") : (page.hasModel && page.viewModel.isRestDay ? qsTr("Открыть программу") : qsTr("Начать тренировку"))
+            text: page.hasPendingWorkout ? qsTr("Продолжить тренировку") : (page.hasModel && page.viewModel.isRestDay ? qsTr("Открыть программу") : qsTr("Начать тренировку"))
             variant: AppButton.Primary
             width: parent.width
 
             onClicked: {
-                if (typeof WorkoutVM !== "undefined" && WorkoutVM !== null && WorkoutVM.hasPending) {
+                if (page.hasPendingWorkout) {
                     page.workoutRequested(page.viewModel.programId);
                     return;
                 }
@@ -265,6 +267,16 @@ PageScaffold {
                 page.workoutRequested(page.viewModel.programId);
             }
         }
+    }
+    AppButton {
+        objectName: "soloWorkoutsButton"
+        parent: page.hasActiveProgram ? hero : noProgramActions
+        text: qsTr("Свободная тренировка")
+        variant: AppButton.Secondary
+        visible: page.soloWorkoutsAvailable
+        width: parent.width
+
+        onClicked: page.soloWorkoutsRequested()
     }
     // — «В фокусе»: вес и расписание замеров без ввода —
     // Ввод веса и обхватов живёт в дневнике: два места записи одного факта

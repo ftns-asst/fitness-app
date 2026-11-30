@@ -606,6 +606,195 @@ bool AProgram_Repository::Load_Exercise_Titles(const QVector<QString> &in_exerci
 	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Load_Server_Link(const QString &in_local_id, const QString &in_account, QString &out_id,
+                                           bool &out_exists)
+{
+	if (!Check_Open())
+		return false;
+
+	QSqlQuery query(Connection());
+	query.prepare("SELECT server_id FROM program_server_links WHERE local_id = ? AND account_id = ?");
+	query.addBindValue(in_local_id);
+	query.addBindValue(in_account);
+	if (!query.exec())
+		return Set_Last_Error(query.lastError().text());
+
+	out_exists = query.next();
+	out_id = out_exists ? query.value(0).toString() : QString();
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Reserve_Server_Link(const QString &in_local_id, const QString &in_account)
+{
+	if (!Check_Open())
+		return false;
+
+	QSqlQuery query(Connection());
+	query.prepare("INSERT INTO program_server_links(local_id, account_id) VALUES(?, ?)");
+	query.addBindValue(in_local_id);
+	query.addBindValue(in_account);
+	return query.exec() || Set_Last_Error(query.lastError().text());
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Resolve_Server_Link(const QString &in_local_id, const QString &in_account,
+                                              const QString &in_id)
+{
+	if (!Check_Open())
+		return false;
+
+	QSqlQuery query(Connection());
+	if (in_id.isEmpty())
+		query.prepare("DELETE FROM program_server_links WHERE local_id = ? AND account_id = ? AND server_id IS NULL");
+	else
+	{
+		query.prepare("UPDATE program_server_links SET server_id = ? WHERE local_id = ? AND account_id = ? AND "
+		              "server_id IS NULL");
+		query.addBindValue(in_id);
+	}
+	query.addBindValue(in_local_id);
+	query.addBindValue(in_account);
+	if (!query.exec() || query.numRowsAffected() != 1)
+		return Set_Last_Error("Не удалось обновить связь с серверной программой");
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Remove_Server_Link(const QString &in_account, const QString &in_server_id)
+{
+	if (!Check_Open())
+		return false;
+
+	QSqlQuery query(Connection());
+	query.prepare("DELETE FROM program_server_links WHERE account_id = ? AND server_id = ?");
+	query.addBindValue(in_account);
+	query.addBindValue(in_server_id);
+	return query.exec() || Set_Last_Error(query.lastError().text());
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Claim_Program_Sync_Owner(const QString &in_local_user, const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("INSERT OR IGNORE INTO program_sync_owners(local_user, account_id) VALUES(?, "
+	              "COALESCE((SELECT l.account_id FROM program_server_links l JOIN programs p ON p.id = l.local_id "
+	              "WHERE p.user_id = ? ORDER BY l.rowid LIMIT 1), ?))");
+	query.addBindValue(in_local_user);
+	query.addBindValue(in_local_user);
+	query.addBindValue(in_account);
+	if (!query.exec())
+		return false;
+	query.prepare("SELECT account_id FROM program_sync_owners WHERE local_user = ?");
+	query.addBindValue(in_local_user);
+	return query.exec() && query.next() && query.value(0).toString() == in_account;
+}
+//-------------------------------------------------------------------------------------------------------------
+QStringList AProgram_Repository::Pending_Server_Programs(const QString &in_local_user, const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT p.id FROM programs p LEFT JOIN program_server_links l "
+	              "ON l.local_id = p.id AND l.account_id = ? WHERE p.user_id = ? AND p.schedule_kind = 'weekday' "
+	              "AND p.term_mode = 'fixedWeeks' AND p.weeks_total BETWEEN 1 AND 52 "
+	              "AND p.state IN ('draft','active','paused') "
+	              "AND (l.local_id IS NULL OR (l.server_id IS NOT NULL AND p.revision > l.synced_revision)) "
+	              "ORDER BY p.updated_at, p.id");
+	query.addBindValue(in_account);
+	query.addBindValue(in_local_user);
+	QStringList ids;
+	if (query.exec())
+		while (query.next())
+			ids.append(query.value(0).toString());
+	return ids;
+}
+//-------------------------------------------------------------------------------------------------------------
+QStringList AProgram_Repository::Linked_Server_Ids(const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT server_id FROM program_server_links WHERE account_id = ? AND server_id IS NOT NULL "
+	              "UNION SELECT server_id FROM program_sync_deletions WHERE account_id = ?");
+	query.addBindValue(in_account);
+	query.addBindValue(in_account);
+	QStringList ids;
+	if (query.exec())
+		while (query.next())
+			ids.append(query.value(0).toString());
+	return ids;
+}
+//-------------------------------------------------------------------------------------------------------------
+int AProgram_Repository::Unconfirmed_Server_Creates(const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT COUNT(*) FROM program_server_links WHERE account_id = ? AND server_id IS NULL");
+	query.addBindValue(in_account);
+	return query.exec() && query.next() ? query.value(0).toInt() : 0;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision)
+{
+	QSqlQuery query(Connection());
+	query.prepare("UPDATE program_server_links SET synced_revision = MAX(synced_revision, ?) "
+	              "WHERE local_id = ? AND account_id = ? AND server_id IS NOT NULL");
+	query.addBindValue(in_revision);
+	query.addBindValue(in_local_id);
+	query.addBindValue(in_account);
+	return query.exec() && query.numRowsAffected() == 1;
+}
+//-------------------------------------------------------------------------------------------------------------
+QStringList AProgram_Repository::Pending_Server_Deletions(const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT server_id FROM program_sync_deletions WHERE account_id = ? ORDER BY rowid");
+	query.addBindValue(in_account);
+	QStringList ids;
+	if (query.exec())
+		while (query.next())
+			ids.append(query.value(0).toString());
+	return ids;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Clear_Server_Deletion(const QString &in_account, const QString &in_server_id)
+{
+	QSqlQuery query(Connection());
+	query.prepare("DELETE FROM program_sync_deletions WHERE account_id = ? AND server_id = ?");
+	query.addBindValue(in_account);
+	query.addBindValue(in_server_id);
+	return query.exec();
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Queue_Server_Deletion(const QString &in_account, const QString &in_server_id)
+{
+	QSqlQuery query(Connection());
+	query.prepare("INSERT OR IGNORE INTO program_sync_deletions(account_id, server_id) VALUES(?, ?)");
+	query.addBindValue(in_account);
+	query.addBindValue(in_server_id);
+	return query.exec();
+}
+//-------------------------------------------------------------------------------------------------------------
+QVariantList AProgram_Repository::Read_Server_Catalog(const QString &in_account)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT programs_json FROM program_sync_catalog WHERE account_id = ?");
+	query.addBindValue(in_account);
+	if (!query.exec() || !query.next())
+		return {};
+	return QJsonDocument::fromJson(query.value(0).toByteArray()).array().toVariantList();
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Save_Server_Catalog(const QString &in_account, const QVariantList &in_programs)
+{
+	QSqlQuery query(Connection());
+	query.prepare("INSERT INTO program_sync_catalog(account_id, programs_json) VALUES(?, ?) "
+	              "ON CONFLICT(account_id) DO UPDATE SET programs_json = excluded.programs_json");
+	query.addBindValue(in_account);
+	query.addBindValue(QJsonDocument(QJsonArray::fromVariantList(in_programs)).toJson(QJsonDocument::Compact));
+	return query.exec();
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Commit_Program_Change()
+{
+	if (!Connection().commit())
+		return false;
+	emit programsChanged();
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
 bool AProgram_Repository::Load_Schedule(const QString &in_program_id, QVector<SWeek_Slot> &out_slots)
 {
 	QSqlQuery query(Connection());
@@ -773,7 +962,7 @@ bool AProgram_Repository::Insert_Program(const SProgram &in_program)
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error(QString("Не удалось зафиксировать программу: %1").arg(Connection().lastError().text()));
 
 	return true;
@@ -868,7 +1057,7 @@ bool AProgram_Repository::Insert_Program_Full_Internal(const SProgram &in_progra
 		return false;
 	}
 
-	if (in_manage_transaction && !Connection().commit())
+	if (in_manage_transaction && !Commit_Program_Change())
 		return Set_Last_Error(
 		    QString("Не удалось зафиксировать создание программы: %1").arg(Connection().lastError().text()));
 
@@ -1358,7 +1547,7 @@ bool AProgram_Repository::Replace_Goal_Targets(const QString &in_program_id, con
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать правку целей");
 
 	return true;
@@ -1424,7 +1613,7 @@ bool AProgram_Repository::Change_Profile(const QString &in_program_id, const QSt
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось сохранить изменения программы");
 
 	return true;
@@ -1484,7 +1673,7 @@ bool AProgram_Repository::Change_Term(const QString &in_program_id, const STerm 
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать изменение срока");
 
 	return true;
@@ -1541,7 +1730,7 @@ bool AProgram_Repository::Replace_Schedule(const QString &in_program_id, const Q
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать расписание");
 
 	return true;
@@ -1610,7 +1799,7 @@ bool AProgram_Repository::Replace_Structure(const QString &in_program_id, const 
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать структуру");
 
 	return true;
@@ -1689,7 +1878,7 @@ bool AProgram_Repository::Change_State(const QString &in_program_id, EProgram_St
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать состояние");
 
 	return true;
@@ -1831,7 +2020,7 @@ bool AProgram_Repository::Activate_Exclusive(const QString &in_program_id, QStri
 		return false;
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать состояние");
 
 	out_paused_program_id = active_program_id;
@@ -1868,6 +2057,15 @@ bool AProgram_Repository::Delete_Draft(const QString &in_program_id)
 	if (!Connection().transaction())
 		return Set_Last_Error("Не удалось начать транзакцию");
 
+	query.prepare("INSERT OR IGNORE INTO program_sync_deletions(account_id, server_id) SELECT account_id, server_id "
+	              "FROM program_server_links WHERE local_id = ? AND server_id IS NOT NULL");
+	query.addBindValue(in_program_id);
+	if (!query.exec())
+	{
+		Connection().rollback();
+		return Set_Last_Error("Не удалось поставить удаление программы в очередь");
+	}
+
 	query.prepare("DELETE FROM programs WHERE id = ?");
 	query.addBindValue(in_program_id);
 
@@ -1878,7 +2076,7 @@ bool AProgram_Repository::Delete_Draft(const QString &in_program_id)
 		return Set_Last_Error(QString("Не удалось удалить черновик: %1").arg(query.lastError().text()));
 	}
 
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось зафиксировать удаление черновика");
 
 	return true;
@@ -1936,7 +2134,7 @@ bool AProgram_Repository::Insert_Template_Draft(const QString &in_user_id, const
 		Connection().rollback();
 		return false;
 	}
-	if (!Connection().commit())
+	if (!Commit_Program_Change())
 		return Set_Last_Error("Не удалось сохранить программу из шаблона");
 	return true;
 }

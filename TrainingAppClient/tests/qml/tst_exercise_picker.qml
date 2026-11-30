@@ -220,6 +220,58 @@ TestCase {
         compare(popup.pickedRepsMin, 12);
         compare(popup.pickedRepsMax, 12);
     }
+
+    function test_canEnterSetsAndDecimalWeightWithKeyboard() {
+        const popup = page.exercisePickerItem;
+        popup.catalog = catalogStub;
+        popup.open();
+        tryCompare(popup, "opened", true);
+        popup.expandedIndex = 0;
+        const sets = findChild(popup.contentItem, "exerciseSets");
+        const weight = findChild(popup.contentItem, "exerciseWeight");
+        const setsField = findChild(sets, "stepperInput");
+        const weightField = findChild(weight, "stepperInput");
+        const add = findChild(popup.contentItem, "exercisePickerAdd");
+        tryVerify(() => add.visible && setsField.visible && weightField.visible);
+
+        mouseClick(setsField);
+        tryCompare(setsField, "activeFocus", true);
+        compare(setsField.selectedText, setsField.text);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_1);
+        verify(!add.enabled);
+        setsField.selectAll();
+        keyClick(Qt.Key_3);
+        compare(popup.pickedSets, 3);
+        verify(add.enabled);
+
+        mouseClick(weightField);
+        tryCompare(weightField, "activeFocus", true);
+        compare(weightField.selectedText, weightField.text);
+        keyClick(Qt.Key_6);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_Comma);
+        keyClick(Qt.Key_2);
+        keyClick(Qt.Key_5);
+        compare(popup.pickedWeight, 62.25);
+        const repsField = findChild(findChild(popup.contentItem, "exerciseRepsMin"), "stepperInput");
+        mouseClick(repsField);
+        tryCompare(repsField, "activeFocus", true);
+        compare(repsField.selectedText, repsField.text);
+        keyClick(Qt.Key_9);
+        compare(popup.pickedRepsMin, 9);
+        compare(popup.pickedRepsMax, 9);
+        verify(add.enabled);
+        signalSpy.target = popup;
+        signalSpy.signalName = "picked";
+        signalSpy.clear();
+        add.clicked();
+        compare(signalSpy.count, 1);
+        compare(signalSpy.signalArguments[0][2], 62.25);
+        compare(signalSpy.signalArguments[0][3], 3);
+        compare(signalSpy.signalArguments[0][4], 9);
+        compare(signalSpy.signalArguments[0][5], 9);
+    }
     function test_dragClosesPickerAndKeepsPrescription() {
         const oldWidth = testCase.Window.window.width;
         const oldHeight = testCase.Window.window.height;

@@ -1,7 +1,14 @@
 #include "Data/Auth/Auth_Session.h"
+#include "Data/Database/Sql_Database.h"
+#include "Data/Exercises/Exercises_Repository.h"
+#include "Data/Network/Network_Monitor.h"
+#include "Data/Program/Program_Repository.h"
 #include "Presentation/Server_Programs_VM.h"
 #include "Support/Test_Http_Server.h"
 
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QUuid>
 #include <QtTest>
 
 namespace
@@ -10,6 +17,18 @@ const QString User_Id = "7ba915c8-c619-4e8b-93d0-486ff4a5eef6";
 const QString Program_Id = "0509f3a5-5e1e-42eb-8311-8e00ccf4ba54";
 const QString Template_Id = "c42c228a-e139-482a-8394-f0f465dc6a57";
 const QString Exercise_Id = "3584410e-8021-488b-ba46-c5fbf673681a";
+
+struct SProgram_Test_Repositories
+{
+	AsSql_Database Database;
+	AExercises_Repository Exercises;
+	AProgram_Repository Programs;
+
+	SProgram_Test_Repositories(AsHttp_Client &in_http, AsAuth_Session &in_session)
+	    : Exercises(&in_http, &in_session, &Database), Programs(&Database)
+	{
+	}
+};
 } // namespace
 
 class AServer_Programs_VM_Test : public QObject
@@ -20,7 +39,9 @@ private slots:
 	void createsDraftAndRefreshesAfterSavingRecords();
 	void createIsNotRetriedAfterServerError();
 	void startsReadyDraftAndShowsItInProgramList();
+	void opensCachedProgramWhileListRefreshIsInFlight();
 	void preparesWorkoutWithLatestPersonalRecords();
+	void exportsLocalProgramAndRetriesStructureWithoutCreatingDuplicates();
 };
 
 //-------------------------------------------------------------------------------------------------------------
@@ -31,7 +52,8 @@ void AServer_Programs_VM_Test::createsDraftAndRefreshesAfterSavingRecords()
 	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
 	AsToken_Store tokens(0);
 	AsAuth_Session session(&http, &tokens);
-	Avm_Server_Programs programs(&session);
+	SProgram_Test_Repositories repositories(http, session);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
 	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
 
 	STest_Http_Response reply;
@@ -85,7 +107,8 @@ void AServer_Programs_VM_Test::createIsNotRetriedAfterServerError()
 	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
 	AsToken_Store tokens(0);
 	AsAuth_Session session(&http, &tokens);
-	Avm_Server_Programs programs(&session);
+	SProgram_Test_Repositories repositories(http, session);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
 	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
 
 	STest_Http_Response reply;
@@ -105,7 +128,8 @@ void AServer_Programs_VM_Test::startsReadyDraftAndShowsItInProgramList()
 	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
 	AsToken_Store tokens(0);
 	AsAuth_Session session(&http, &tokens);
-	Avm_Server_Programs programs(&session);
+	SProgram_Test_Repositories repositories(http, session);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
 	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
 
 	QJsonObject program{
@@ -129,6 +153,43 @@ void AServer_Programs_VM_Test::startsReadyDraftAndShowsItInProgramList()
 	programs.loadDrafts();
 	QTRY_COMPARE(programs.drafts().size(), 1);
 	QCOMPARE(programs.drafts().first().toMap().value("state").toString(), QString("in_progress"));
+
+	program.insert("state", "finished");
+	program.remove("required_measurements");
+	reply.Body = QJsonDocument(program).toJson();
+	server.Enqueue_Response(reply);
+	programs.finishProgram(Program_Id);
+	QTRY_COMPARE(programs.draft().value("state").toString(), QString("finished"));
+	QCOMPARE(server.Request_At(3).Target, QByteArray("/api/v1/programs/") + Program_Id.toUtf8() + "/finish");
+	programs.deleteDraft(Program_Id);
+	QCOMPARE(server.Request_Count(), 4);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AServer_Programs_VM_Test::opensCachedProgramWhileListRefreshIsInFlight()
+{
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	AsToken_Store tokens(0);
+	AsAuth_Session session(&http, &tokens);
+	SProgram_Test_Repositories repositories(http, session);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
+	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
+
+	STest_Http_Response delayed_catalog;
+	delayed_catalog.Body = "[]";
+	delayed_catalog.Delay_Ms = 200;
+	server.Enqueue_Response(delayed_catalog);
+	programs.loadDrafts();
+	QTRY_COMPARE(server.Request_Count(), 1);
+
+	STest_Http_Response detail;
+	detail.Body = QJsonDocument(QJsonObject{{"id", Program_Id}, {"state", "draft"}}).toJson();
+	server.Enqueue_Response(detail);
+	programs.loadDraft(Program_Id);
+	QTRY_COMPARE(programs.draft().value("id").toString(), Program_Id);
+	QCOMPARE(server.Request_At(1).Target, QByteArray("/api/v1/programs/") + Program_Id.toUtf8());
+	QVERIFY(programs.errorKey().isEmpty());
 }
 //-------------------------------------------------------------------------------------------------------------
 void AServer_Programs_VM_Test::preparesWorkoutWithLatestPersonalRecords()
@@ -140,7 +201,19 @@ void AServer_Programs_VM_Test::preparesWorkoutWithLatestPersonalRecords()
 	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
 	AsToken_Store tokens(0);
 	AsAuth_Session session(&http, &tokens);
-	Avm_Server_Programs programs(&session);
+	QTemporaryDir directory;
+	SProgram_Test_Repositories repositories(http, session);
+	QVERIFY(directory.isValid());
+	QVERIFY(repositories.Database.Open(directory.filePath("workout-plan.sqlite")));
+	QSqlQuery insert(repositories.Database.Sql_Connection());
+	QVERIFY(insert.prepare("INSERT INTO exercises(id, title, muscle_group, equipment, created_at) "
+	                       "VALUES(?, 'Press', 'chest', 'barbell', '2026-11-01')"));
+	for (const QString &exercise_id : {Exercise_Id, other_exercise, missing_exercise})
+	{
+		insert.bindValue(0, exercise_id);
+		QVERIFY(insert.exec());
+	}
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
 	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
 
 	const QJsonObject fixed{{"exercise_id", other_exercise}, {"sets", 3}, {"target_reps", 8}, {"target_weight_kg", 30}};
@@ -198,6 +271,148 @@ void AServer_Programs_VM_Test::preparesWorkoutWithLatestPersonalRecords()
 	const QVariantList offline_plan = ready.takeFirst().at(4).toList();
 	QVERIFY(!offline_plan.at(0).toMap().value("hasWeight").toBool());
 	QCOMPARE(offline_plan.at(1).toMap().value("weightKg").toDouble(), 30.0);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AServer_Programs_VM_Test::exportsLocalProgramAndRetriesStructureWithoutCreatingDuplicates()
+{
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	AsToken_Store tokens(0);
+	AsAuth_Session session(&http, &tokens);
+	SProgram_Test_Repositories repositories(http, session);
+	QTemporaryDir directory;
+	QVERIFY(repositories.Database.Open(directory.filePath("program-export.sqlite")));
+	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
+
+	Program_Model::SProgram local;
+	local.ID = Template_Id;
+	local.User_Id = "u1";
+	local.Title = "Local press";
+	local.Term.Weeks_Total = 2;
+	QSqlQuery insert(repositories.Database.Sql_Connection());
+	QVERIFY(insert.prepare("INSERT INTO exercises(id, title, muscle_group, equipment, created_at) "
+	                       "VALUES(?, 'Press', 'chest', 'barbell', '2026-11-01')"));
+	insert.addBindValue(Exercise_Id);
+	QVERIFY(insert.exec());
+	Program_Model::SProgram_Day day;
+	day.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	day.Program_Id = local.ID;
+	day.Title = "Press";
+	Program_Model::SDay_Exercise exercise;
+	exercise.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	exercise.Program_Day_Id = day.ID;
+	exercise.Exercise_Id = Exercise_Id;
+	exercise.Sets = 3;
+	exercise.Reps_Min = 6;
+	exercise.Reps_Max = 8;
+	Program_Model::SWeek_Slot slot;
+	slot.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	slot.Program_Id = local.ID;
+	slot.Program_Day_Id = day.ID;
+	slot.Day_Of_Week = 4;
+	slot.Kind = Program_Model::ESlot_Kind::Workout;
+	QVERIFY2(repositories.Programs.Insert_Program_Full(local, {}, {day}, {exercise}, {slot}),
+	         qPrintable(repositories.Programs.Get_Last_Error()));
+
+	const QByteArray remote = QJsonDocument(QJsonObject{{"id", Program_Id},
+	                                                    {"name", local.Title},
+	                                                    {"state", "draft"},
+	                                                    {"required_measurements", QJsonArray{}}})
+	                              .toJson();
+	STest_Http_Response reply;
+	reply.Status_Code = 201;
+	reply.Body = remote;
+	server.Enqueue_Response(reply);
+	reply.Status_Code = 400;
+	reply.Body = R"({"key":"exercise_not_available"})";
+	server.Enqueue_Response(reply);
+	AsNetwork_Monitor network(0, false);
+	network.Update_State(QNetworkInformation::Reachability::Disconnected, false, true);
+	{
+		Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
+		programs.Enable_Background_Sync(&network, local.User_Id);
+		QTRY_COMPARE(programs.syncDiagnostics().value("pending").toInt(), 1);
+		QCOMPARE(server.Request_Count(), 0);
+		network.Update_State(QNetworkInformation::Reachability::Online, false, true);
+		QTRY_COMPARE(programs.syncErrorKey(), QString("exercise_not_available"));
+		QCOMPARE(server.Request_Count(), 2);
+		QCOMPARE(server.Request_At(0).Method, QByteArray("POST"));
+		QCOMPARE(server.Request_At(0).Target, QByteArray("/api/v1/programs"));
+		QCOMPARE(server.Request_At(1).Method, QByteArray("PUT"));
+	}
+
+	reply.Status_Code = 200;
+	reply.Body = remote;
+	server.Enqueue_Response(reply);
+	server.Enqueue_Response(reply);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
+	network.Update_State(QNetworkInformation::Reachability::Disconnected, false, true);
+	programs.Enable_Background_Sync(&network, local.User_Id);
+	QTRY_COMPARE(programs.syncDiagnostics().value("pending").toInt(), 1);
+	QCOMPARE(server.Request_Count(), 2);
+	QSignalSpy saved(&programs, &Avm_Server_Programs::localProgramSaved);
+	network.Update_State(QNetworkInformation::Reachability::Online, false, true);
+	QTRY_COMPARE(saved.size(), 1);
+	QCOMPARE(saved.first().first().toString(), Program_Id);
+	QCOMPARE(server.Request_Count(), 4);
+	const QByteArray path = QByteArray("/api/v1/programs/") + Program_Id.toUtf8();
+	QCOMPARE(server.Request_At(2).Method, QByteArray("PATCH"));
+	QCOMPARE(server.Request_At(2).Target, path);
+	const STest_Http_Request structure = server.Request_At(3);
+	QCOMPARE(structure.Method, QByteArray("PUT"));
+	QCOMPARE(structure.Target, path + "/structure");
+	const QJsonObject body = QJsonDocument::fromJson(structure.Body).object();
+	QCOMPARE(body.value("days_of_week").toArray(), QJsonArray{4});
+	const QJsonArray weeks = body.value("weeks").toArray();
+	QCOMPARE(weeks.size(), 2);
+	QCOMPARE(weeks.at(0), weeks.at(1));
+	const QJsonObject row = weeks.at(0)
+	                            .toObject()
+	                            .value("days")
+	                            .toArray()
+	                            .first()
+	                            .toObject()
+	                            .value("exercises")
+	                            .toArray()
+	                            .first()
+	                            .toObject();
+	QCOMPARE(row.value("exercise_id").toString(), Exercise_Id);
+	QCOMPARE(row.value("target_reps").toInt(), 6);
+
+	reply.Body = "[" + remote + "]";
+	server.Enqueue_Response(reply);
+	programs.loadDrafts();
+	QTRY_COMPARE(programs.drafts().size(), 1);
+	QVERIFY(programs.unlinkedPrograms().isEmpty());
+	reply.Body = remote;
+
+	QTRY_COMPARE(programs.syncDiagnostics().value("pending").toInt(), 0);
+	server.Enqueue_Response(reply);
+	server.Enqueue_Response(reply);
+	QVERIFY(repositories.Programs.Change_Profile(local.ID, "Edited press", local.Goal, local.Level));
+	QTRY_COMPARE(saved.size(), 2);
+	QCOMPARE(server.Request_At(5).Method, QByteArray("PATCH"));
+	QCOMPARE(server.Request_At(5).Target, path);
+	QCOMPARE(QJsonDocument::fromJson(server.Request_At(5).Body).object().value("name").toString(),
+	         QString("Edited press"));
+	QCOMPARE(server.Request_At(6).Method, QByteArray("PUT"));
+	QTRY_COMPARE(programs.syncDiagnostics().value("pending").toInt(), 0);
+	reply.Body.clear();
+	server.Enqueue_Response(reply);
+	QVERIFY(repositories.Programs.Delete_Draft(local.ID));
+	QTRY_COMPARE(server.Request_Count(), 8);
+	QTRY_COMPARE(programs.syncDiagnostics().value("pending").toInt(), 0);
+	QCOMPARE(server.Request_At(7).Method, QByteArray("DELETE"));
+	QCOMPARE(server.Request_At(7).Target, path);
+	QString linked_id;
+	bool has_link = true;
+	QVERIFY(repositories.Programs.Load_Server_Link(local.ID, User_Id, linked_id, has_link));
+	QVERIFY(!has_link);
+
+	QVERIFY(session.Adopt_Session({QUuid::createUuid().toString(QUuid::WithoutBraces), "other", "refresh", {}, {}}));
+	QTRY_COMPARE(programs.syncErrorKey(), QString("local_programs_owned_by_another_account"));
+	QCOMPARE(server.Request_Count(), 8);
 }
 //-------------------------------------------------------------------------------------------------------------
 QTEST_GUILESS_MAIN(AServer_Programs_VM_Test)

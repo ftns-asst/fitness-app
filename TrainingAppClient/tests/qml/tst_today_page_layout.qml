@@ -8,6 +8,7 @@ import TrainingAppClient 1.0
 TestCase {
     id: testCase
 
+    visible: true
     when: windowShown
 
     property var page: null
@@ -16,6 +17,7 @@ TestCase {
         page = createTemporaryObject(todayPageComponent, testCase);
         verify(page !== null);
         page.viewModel.isRestDay = false;
+        page.viewModel.hasProgram = true;
         page.viewModel.dashboard = {};
         waitForRendering(page);
     }
@@ -26,20 +28,30 @@ TestCase {
 
     function test_restDayHasOneProgramActionAndStatisticsRoute() {
         page.viewModel.isRestDay = true;
+        page.soloWorkoutsAvailable = true;
         const primary = findChild(page, "todayStartButton");
         const statistics = findChild(page, "todayStatisticsLink");
+        const solo = findChild(page, "soloWorkoutsButton");
         compare(primary.text, "Открыть программу");
         compare(statistics.text, "Статистика");
-        let programCalls = 0, statisticsCalls = 0;
+        compare(solo.parent, primary.parent);
+        tryVerify(() => solo.y >= primary.y + primary.height);
+        let programCalls = 0, statisticsCalls = 0, soloCalls = 0;
         page.programRequested.connect(() => programCalls++);
+        page.soloWorkoutsRequested.connect(() => soloCalls++);
         page.statisticsRequested.connect(id => {
             compare(id, "p");
             statisticsCalls++;
         });
         primary.clicked();
         statistics.clicked();
+        solo.clicked();
         compare(programCalls, 1);
         compare(statisticsCalls, 1);
+        compare(soloCalls, 1);
+        page.viewModel.hasProgram = false;
+        verify(solo.parent !== primary.parent);
+        verify(solo.visible);
         verify(findChild(page, "todayProgramLink") === null);
     }
     function test_weeklySummaryDistinguishesMissingValuesAndZero() {

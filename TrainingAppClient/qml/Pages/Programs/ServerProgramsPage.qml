@@ -16,6 +16,8 @@ PageScaffold {
     readonly property var measurements: draft.required_measurements || []
     readonly property var validRecords: recordsForSave(measurements, inputs)
     readonly property bool activeProgram: draft.state === "in_progress"
+    readonly property bool finishedProgram: draft.state === "finished"
+    readonly property bool canDeleteDraft: draft.state === "draft" || draft.state === "needs_measurement"
     readonly property var weeks: activeProgram ? (draft.weeks || []).filter(week => week.days.some(day => day.exercises.length > 0)) : []
     readonly property var weekdays: [qsTr("Понедельник"), qsTr("Вторник"), qsTr("Среда"), qsTr("Четверг"), qsTr("Пятница"), qsTr("Суббота"), qsTr("Воскресенье")]
 
@@ -23,7 +25,7 @@ PageScaffold {
     signal loginRequested
     signal workoutRequested(string programId, int week, int day, string title, var plan)
 
-    title: selectedId === "" ? qsTr("Серверные программы") : activeProgram ? qsTr("Активная программа") : qsTr("Черновик программы")
+    title: selectedId === "" ? qsTr("Мои программы") : activeProgram ? qsTr("Активная программа") : finishedProgram ? qsTr("Завершённая программа") : qsTr("Черновик программы")
 
     Component.onCompleted: {
         if (!draft.id)
@@ -37,6 +39,18 @@ PageScaffold {
             page.inputs = {};
             page.selectedId = "";
             page.reload();
+        }
+
+        function onChanged() {
+            if (!page.busy)
+                page.workoutPending = false;
+        }
+
+        function onDraftDeleted() {
+            page.selectedId = "";
+            page.inputs = {};
+            if (page.initialProgramId !== "")
+                page.backRequested();
         }
 
         function onWorkoutReady(programId, week, day, title, plan) {
@@ -110,12 +124,12 @@ PageScaffold {
     Label {
         color: Theme.textSecondary
         font: Typography.body
-        text: qsTr("Обновляем данные…")
+        text: page.workoutPending ? qsTr("Подготавливаем тренировку…") : qsTr("Обновляем данные…")
         visible: page.signedIn && page.busy
         width: parent.width
     }
     AppCard {
-        visible: page.signedIn && !page.busy && page.viewModel.errorKey !== ""
+        visible: page.signedIn && !page.busy && page.viewModel.errorKey !== "" && page.viewModel.errorKey !== "workout_exercises_unavailable"
         width: parent.width
 
         Label {
@@ -167,7 +181,7 @@ PageScaffold {
                 Label {
                     color: Theme.textSecondary
                     font: Typography.caption
-                    text: draftCard.modelData.state === "in_progress" ? qsTr("Активная") : draftCard.modelData.state === "needs_measurement" ? qsTr("Нужны личные рекорды") : qsTr("Черновик")
+                    text: draftCard.modelData.state === "in_progress" ? qsTr("Активная") : draftCard.modelData.state === "finished" ? qsTr("Завершённая") : draftCard.modelData.state === "needs_measurement" ? qsTr("Нужны личные рекорды") : qsTr("Черновик")
                 }
                 AppButton {
                     enabled: !page.busy
@@ -227,6 +241,7 @@ PageScaffold {
             id: weekPicker
 
             Accessible.name: qsTr("Неделя программы")
+            enabled: !page.busy
             model: page.weeks.map(week => ({
                         id: week.week_number,
                         title: qsTr("Неделя %1").arg(week.week_number)
@@ -239,6 +254,7 @@ PageScaffold {
             id: dayPicker
 
             Accessible.name: qsTr("День тренировки")
+            enabled: !page.busy
             model: workoutCard.days.map(day => ({
                         id: day.day_of_week,
                         title: page.weekdays[day.day_of_week - 1] || ""
@@ -257,12 +273,20 @@ PageScaffold {
                 page.viewModel.prepareWorkout(workoutCard.week.week_number, workoutCard.day.day_of_week);
             }
         }
+        Label {
+            color: Theme.textSecondary
+            font: Typography.body
+            text: qsTr("Не удалось загрузить упражнения. Проверьте соединение и попробуйте открыть тренировку ещё раз.")
+            visible: page.signedIn && !page.busy && page.viewModel.errorKey === "workout_exercises_unavailable"
+            width: parent.width
+            wrapMode: Text.WordWrap
+        }
     }
     Label {
         color: Theme.textSecondary
         font: Typography.body
         text: page.measurements.length > 0 ? qsTr("Для расчёта нагрузки введите вес на один повтор или результат рабочего подхода. Можно сохранить часть рекордов и вернуться позже.") : qsTr("Черновик сохранён. Недостающих рекордов нет.")
-        visible: !!page.draft.id && !page.activeProgram
+        visible: page.canDeleteDraft
         width: parent.width
         wrapMode: Text.WordWrap
     }
@@ -317,5 +341,43 @@ PageScaffold {
         width: parent.width
 
         onClicked: page.viewModel.saveRecords(page.selectedId, page.validRecords)
+    }
+    AppButton {
+        enabled: !page.busy
+        text: page.activeProgram ? qsTr("Завершить программу") : qsTr("Удалить черновик")
+        variant: AppButton.Secondary
+        visible: page.activeProgram || page.canDeleteDraft
+        width: parent.width
+
+        onClicked: {
+            confirmChange.programId = page.selectedId;
+            confirmChange.finishing = page.activeProgram;
+            confirmChange.open();
+        }
+    }
+    Dialog {
+        id: confirmChange
+
+        property bool finishing: false
+        property string programId: ""
+
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        title: finishing ? qsTr("Завершить программу?") : qsTr("Удалить черновик?")
+        width: Math.min(page.width - 2 * Spacing.screenPadding, 400)
+
+        contentItem: Label {
+            text: confirmChange.finishing ? qsTr("Завершённая программа останется в списке. Начать по ней новую тренировку будет нельзя.") : qsTr("Черновик и его расписание будут удалены с сервера.")
+            color: Theme.textSecondary
+            font: Typography.body
+            wrapMode: Text.WordWrap
+        }
+        onAccepted: {
+            if (finishing)
+                page.viewModel.finishProgram(programId);
+            else
+                page.viewModel.deleteDraft(programId);
+        }
     }
 }

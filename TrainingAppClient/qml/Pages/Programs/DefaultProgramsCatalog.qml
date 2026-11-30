@@ -6,14 +6,12 @@ Column {
     id: catalog
 
     property var viewModel: typeof DefaultProgramsVM !== "undefined" ? DefaultProgramsVM : null
-    property var server: typeof ServerProgramsVM !== "undefined" ? ServerProgramsVM : null
     property bool active: false
     property bool requested: false
     property bool filtersOpen: false
     property var days: []
 
     signal programRequested(string programId)
-    signal serverDraftsRequested
 
     spacing: Spacing.listGap
 
@@ -29,14 +27,6 @@ Column {
         }
     }
 
-    AppButton {
-        text: qsTr("Серверные программы")
-        variant: AppButton.Secondary
-        visible: catalog.server !== null
-        width: parent.width
-
-        onClicked: catalog.serverDraftsRequested()
-    }
     AppButton {
         text: catalog.filtersOpen ? qsTr("Скрыть фильтры") : qsTr("Фильтры")
         variant: AppButton.Secondary
