@@ -20,7 +20,7 @@ export const FilesPage = () => {
   const selectedExercise = exercises?.find((e) => e.id === selectedId);
 
   const loadExercises = useCallback(() =>
-    listExercises({type: "basic", limit: 1000, offset: 0})
+    listExercises({type: "basic", limit: 1000, offset: 0}, {auth: false})
       .then(setExercises)
       .catch((e: Error) => setStatus({kind: "error", text: `Не удалось загрузить упражнения: ${e.message}`})), []);
 

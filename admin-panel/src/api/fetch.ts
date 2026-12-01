@@ -18,12 +18,13 @@ export class ApiError extends Error {
 let onUnauthorized: (() => void) | null = null
 export const setUnauthorizedHandler = (fn: () => void) => { onUnauthorized = fn }
 
-export const customFetch = async <T>(url: string, options: RequestInit): Promise<T> => {
+
+export const customFetch = async <T>(url: string, {auth = true, ...options}: RequestInit & {auth?:boolean}): Promise<T> => {
   let res: Response
   try {
     const headers = new Headers(options.headers)
     const token = getToken()
-    if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
+    if (auth && token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`)
     res = await fetch(url, { ...options, headers, credentials: 'include' })
   } catch {
     throw new ApiError(0, 'network', 'Сервер недоступен')
