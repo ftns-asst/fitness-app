@@ -75,6 +75,15 @@ bool AsRule_Engine::Is_Rule_Active(const SProgram_Rule &in_rule, const QString &
 	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
+double AsRule_Engine::Quick_Checkin_Value(const SProgram_Rule &in_rule)
+{
+	if (in_rule.Has_Target_Exact)
+		return in_rule.Target_Exact;
+	if (in_rule.Has_Target_Min)
+		return in_rule.Target_Min;
+	return in_rule.Has_Target_Max ? in_rule.Target_Max : 0.0;
+}
+//-------------------------------------------------------------------------------------------------------------
 bool AsRule_Engine::Evaluate_Value(const SProgram_Rule &in_rule, double in_value, ECheckin_State &out_state)
 {
 	Clear_Last_Error();

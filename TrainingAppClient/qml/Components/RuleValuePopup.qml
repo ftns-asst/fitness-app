@@ -14,6 +14,7 @@ SwipePopup {
     property real current: 0
     // Цель и шаг — с плитки, которая открыла окно.
     property real goal: 0
+    property bool requireNumber: false
     property string ruleId: ""
     property real step: 1
     property string title: ""
@@ -30,7 +31,7 @@ SwipePopup {
         popup.goal = goalValue;
         popup.step = stepValue;
         popup.current = currentValue >= 0 ? currentValue : 0;
-        input.text = popup.current > 0 ? String(popup.current) : "";
+        input.text = popup.current > 0 || popup.requireNumber ? String(popup.current) : "";
         popup.open();
         input.forceActiveFocus();
         input.selectAll();
@@ -126,10 +127,13 @@ SwipePopup {
 
             Layout.fillWidth: true
             objectName: "ruleValueSave"
+            enabled: !popup.requireNumber || (input.text.trim().length > 0 && isFinite(Number(input.text.replace(",", "."))) && Number(input.text.replace(",", ".")) >= 0)
             text: qsTr("Сохранить")
             variant: AppButton.Primary
 
             onClicked: {
+                if (!enabled)
+                    return;
                 popup.valueSaved(popup.ruleId, popup.parsed());
                 popup.close();
             }

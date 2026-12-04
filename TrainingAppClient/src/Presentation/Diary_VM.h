@@ -53,6 +53,7 @@ public:
 	// утренний вес не теряется при вечерней записи обхватов.
 	Q_INVOKABLE bool saveMeasurements(const QVariantMap &in_values);
 	Q_INVOKABLE bool saveNote(const QString &in_text);
+	Q_INVOKABLE QVariant historyExercises(const QString &in_session_id) const;
 	Q_INVOKABLE void setToday(const QString &in_date);
 	AList_Model *days() const;
 	AList_Model *norms() const;

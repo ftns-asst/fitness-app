@@ -44,6 +44,7 @@ public:
 
 	Q_INVOKABLE void loadDrafts();
 	Q_INVOKABLE void loadDraft(const QString &in_id);
+	Q_INVOKABLE bool openUserProgram(const QString &in_id);
 	Q_INVOKABLE void createDraft(const QString &in_template_id, const QVariantList &in_days);
 	Q_INVOKABLE void startDraft(const QString &in_id);
 	Q_INVOKABLE void finishProgram(const QString &in_id);
@@ -57,6 +58,8 @@ signals:
 	void accountChanged();
 	void draftCreated(const QString &programId);
 	void draftDeleted();
+	void userProgramReady(const QString &localProgramId);
+	void userProgramNeedsRecords(const QString &serverProgramId);
 	void localProgramSaved(const QString &programId);
 	void workoutReady(const QString &programId, int week, int day, const QString &title, const QVariantList &plan);
 
@@ -93,6 +96,9 @@ private:
 	void Handle_Workout_Exercise(int in_request_id, const QString &in_exercise_id);
 	void Fail_Workout_Preparation();
 	void Reset_Session();
+	QString Import_Program(const QJsonObject &in_row);
+	void Pull_Next_Program();
+	void Refresh_Personal_Records();
 
 	AsAuth_Session *Session;
 	AExercises_Repository *Exercises_Repository;
@@ -116,8 +122,13 @@ private:
 	int Pending_Count = 0;
 	int Local_Request = 0;
 	int Local_Revision = 0;
+	int Pull_Request = 0;
+	int Records_Request = 0;
+	QString Pull_Program_Id;
+	QList<QPair<QString, QString>> Programs_To_Pull;
 	bool Server_List_Loaded = false;
 	bool Server_List_Requested = false;
+	bool Open_In_Library = false;
 	EOperation Local_Operation = EOperation::Create_Local;
 	QString Local_Program_Id;
 	QString Local_Account;

@@ -166,13 +166,15 @@ Item {
     // Сравнение записей: одинаковый экран (имя и параметры) не попадает
     // в историю дважды.
     function sameEntry(a, b) {
-        return (a.name === b.name) && ((a.id || "") === (b.id || "")) && ((a.weekday || 0) === (b.weekday || 0)) && ((a.kind || 0) === (b.kind || 0)) && ((a.exerciseId || "") === (b.exerciseId || ""));
+        return (a.name === b.name) && ((a.id || "") === (b.id || "")) && ((a.weekday || 0) === (b.weekday || 0)) && ((a.kind || 0) === (b.kind || 0)) && ((a.exerciseId || "") === (b.exerciseId || "")) && ((a.templateId || "") === (b.templateId || ""));
     }
 
     // Компонент экрана по имени записи. Только для восстановления цепочки:
     // живые переходы идут через open*-функции с их сайд-эффектами.
     function componentFor(name) {
         const map = {
+            "default-plan": defaultProgramDetailComponent,
+            "psmf-plan": psmfProgramComponent,
             "exercise-detail": exerciseDetailComponent,
             "exercise-edit": exerciseEditorComponent,
             "macro-calculator": macroCalculatorComponent,
@@ -217,7 +219,17 @@ Item {
 
             const component = shell.componentFor(entry.name);
 
-            if (component !== null)
+            if (entry.name === "default-plan")
+                components.push(component, {
+                    templateId: entry.templateId,
+                    week: entry.week || 1
+                });
+            else if (entry.name === "exercise-detail")
+                components.push(component, {
+                    exerciseId: entry.exerciseId,
+                    catalogName: entry.catalogName || ""
+                });
+            else if (component !== null)
                 components.push(component);
         }
 
@@ -281,7 +293,7 @@ Item {
     // читает его при создании и сам грузит данные (Component.onCompleted).
     property string exerciseDetailId: ""
 
-    function openExerciseDetail(exerciseId) {
+    function openExerciseDetail(exerciseId, catalogName) {
         if (pages.busy)
             return;
         shell.exerciseDetailId = exerciseId;
@@ -289,9 +301,36 @@ Item {
         // id как идентификатор программы, чужой UUID сломал бы восстановление.
         shell.noteTabScreen({
             name: "exercise-detail",
-            exerciseId: exerciseId
+            exerciseId: exerciseId,
+            catalogName: catalogName || ""
         });
-        shell.pushPage(exerciseDetailComponent);
+        shell.pushPage(exerciseDetailComponent, {
+            exerciseId: exerciseId,
+            catalogName: catalogName || ""
+        });
+    }
+
+    function openDefaultPlan(templateId) {
+        if (pages.busy)
+            return;
+        shell.noteTabScreen({
+            name: "default-plan",
+            templateId: templateId,
+            week: 1
+        });
+        shell.pushPage(defaultProgramDetailComponent, {
+            templateId: templateId
+        });
+    }
+
+    function rememberDefaultPlanWeek(templateId, week) {
+        const history = shell.tabHistory[tabBar.currentIndex] || [];
+        for (let index = history.length - 1; index >= 0; --index) {
+            if (history[index].name === "default-plan" && history[index].templateId === templateId) {
+                history[index].week = week;
+                return;
+            }
+        }
     }
 
     // Правка из карточки: форма должна открыться уже в режиме правки, поэтому
@@ -511,27 +550,22 @@ Item {
                 topInset: shell.topInset
                 viewModel: shell.diaryViewModel
 
+                onExerciseRequested: (id, name) => shell.openExerciseDetail(id, name)
                 onProfileActionRequested: shell.openProfile()
             }
             ProgramsPage {
                 bottomInset: shell.bottomInset + Theme.tabBarHeight
                 profileActionVisible: true
                 profileInitials: shell.profileInitials
-                templateVM: typeof ProgramTemplatesVM !== "undefined" ? ProgramTemplatesVM : null
-                onTemplateCreated: programId => shell.openProgramEditor(programId)
                 topInset: shell.topInset
 
                 onCreateRequested: shell.openProgramEditor()
-                onDefaultProgramRequested: programId => shell.pushPage(defaultProgramDetailComponent, {
-                        templateId: programId
-                    })
-                onEditRequested: programId => shell.openProgramEditor(programId)
+                onDefaultProgramRequested: programId => shell.openDefaultPlan(programId)
+                onCopyRequested: programId => shell.copyProgram(programId)
+                onPsmfRequested: shell.openPsmfPlan()
                 onOpenRequested: programId => shell.openProgramOverview(programId)
                 onProfileActionRequested: shell.openProfile()
-                onStatsRequested: programId => shell.openProgramStats(programId)
-                onRemoteProgramRequested: id => shell.pushPage(serverProgramsComponent, {
-                        initialProgramId: id
-                    })
+                onRemoteProgramRequested: id => shell.openReceivedProgram(id, false)
             }
             ExercisesPage {
                 pageActive: SwipeView.isCurrentItem && pages.depth === 1
@@ -555,6 +589,27 @@ Item {
     function openProgramCatalog() {
         shell.showTab(2);
     }
+    function openPsmfPlan() {
+        if (pages.busy)
+            return;
+        shell.noteTabScreen({
+            name: "psmf-plan"
+        });
+        shell.pushPage(psmfProgramComponent);
+    }
+
+    function editTemplateDraft(programId) {
+        if (pages.busy || !programId)
+            return;
+        shell.programId = programId;
+        shell.replaceTopScreen({
+            name: "program-edit",
+            id: programId
+        });
+        pages.replace(pages.currentItem, programEditorComponent, {
+            programId: programId
+        });
+    }
     function openProgramOverview(id) {
         if (pages.busy)
             return;
@@ -563,7 +618,9 @@ Item {
             name: "program-overview",
             id: shell.programId
         });
-        shell.pushPage(programOverviewComponent);
+        shell.pushPage(programOverviewComponent, {
+            programId: shell.programId
+        });
     }
 
     function openProgramEditor(id) {
@@ -574,7 +631,74 @@ Item {
             name: "program-edit",
             id: shell.programId
         });
-        shell.pushPage(programEditorComponent);
+        shell.pushPage(programEditorComponent, {
+            programId: shell.programId
+        });
+    }
+
+    function copyProgram(sourceId) {
+        if (pages.busy || typeof ProgramCatalogVM === "undefined" || !ProgramCatalogVM)
+            return;
+        const userId = typeof AppContext !== "undefined" && AppContext ? AppContext.currentUserId : "u1";
+        const id = ProgramCatalogVM.copyProgram(userId, sourceId);
+        if (id.length > 0)
+            shell.openProgramEditor(id);
+        else
+            Demo.notify(qsTr("Не удалось создать копию программы"));
+    }
+
+    property bool receivedProgramPending: false
+    property bool receivedProgramEditing: false
+    property Item receivedProgramSource: null
+
+    function openReceivedProgram(id, edit) {
+        if (pages.busy || receivedProgramPending || typeof ServerProgramsVM === "undefined" || !ServerProgramsVM)
+            return;
+        receivedProgramPending = true;
+        receivedProgramEditing = edit;
+        receivedProgramSource = pages.currentItem;
+        if (!ServerProgramsVM.openUserProgram(id)) {
+            receivedProgramPending = false;
+            Demo.notify(qsTr("Не удалось открыть программу"));
+        }
+    }
+
+    Connections {
+        target: typeof ServerProgramsVM !== "undefined" ? ServerProgramsVM : null
+
+        function onUserProgramReady(id) {
+            if (!shell.receivedProgramPending)
+                return;
+            shell.receivedProgramPending = false;
+            if (pages.currentItem !== shell.receivedProgramSource)
+                return;
+            if (shell.receivedProgramEditing)
+                shell.openProgramEditor(id);
+            else
+                shell.openProgramOverview(id);
+        }
+        function onUserProgramNeedsRecords(id) {
+            if (!shell.receivedProgramPending)
+                return;
+            shell.receivedProgramPending = false;
+            if (pages.currentItem !== shell.receivedProgramSource)
+                return;
+            shell.pushPage(serverProgramsComponent, {
+                initialProgramId: id,
+                recordsOnly: true,
+                editAfterRecords: shell.receivedProgramEditing
+            });
+        }
+        function onAccountChanged() {
+            shell.receivedProgramPending = false;
+        }
+        function onChanged() {
+            if (shell.receivedProgramPending && !ServerProgramsVM.busy && ServerProgramsVM.errorKey !== "") {
+                shell.receivedProgramPending = false;
+                if (pages.currentItem === shell.receivedProgramSource)
+                    Demo.notify(qsTr("Не удалось открыть программу"));
+            }
+        }
     }
 
     function openProgramRules(id) {
@@ -877,16 +1001,38 @@ Item {
         }
     }
     Component {
-        id: defaultProgramDetailComponent
+        id: psmfProgramComponent
 
-        DefaultProgramDetailPage {
+        PsmfProgramPage {
             bottomInset: shell.pageBottomInset
             topInset: shell.topInset
 
             onBackRequested: shell.goBack()
-            onDraftCreated: programId => shell.pushPage(serverProgramsComponent, {
-                    initialProgramId: programId
-                })
+            onTemplateCreated: programId => shell.editTemplateDraft(programId)
+        }
+    }
+    Component {
+        id: defaultProgramDetailComponent
+
+        DefaultProgramDetailPage {
+            id: plan
+
+            bottomInset: shell.pageBottomInset
+            topInset: shell.topInset
+
+            onBackRequested: shell.goBack()
+            onExerciseRequested: (id, name) => shell.openExerciseDetail(id, name)
+            onWeekChanged: shell.rememberDefaultPlanWeek(plan.templateId, plan.week)
+            onDraftCreated: programId => {
+                if (ServerProgramsVM.draft.state === "needs_measurement")
+                    shell.pushPage(serverProgramsComponent, {
+                        initialProgramId: programId,
+                        recordsOnly: true,
+                        editAfterRecords: true
+                    });
+                else
+                    shell.openReceivedProgram(programId, true);
+            }
             onLoginRequested: shell.authPageRequested(-1)
         }
     }
@@ -901,6 +1047,7 @@ Item {
 
             onBackRequested: shell.goBack()
             onLoginRequested: shell.authPageRequested(-1)
+            onRecordsReady: (id, edit) => shell.openReceivedProgram(id, edit)
             onWorkoutRequested: (programId, week, day, title, plan) => {
                 if (pages.busy || pages.currentItem !== serverProgramsPage || typeof WorkoutVM === "undefined" || !WorkoutVM)
                     return;
@@ -920,19 +1067,21 @@ Item {
         id: programOverviewComponent
 
         ProgramOverviewPage {
+            id: overview
             bottomInset: shell.pageBottomInset
             topInset: shell.topInset
             programId: shell.programId
 
             onBackRequested: shell.goBack()
             onCreateRequested: shell.openProgramEditor()
+            onCopyRequested: programId => shell.copyProgram(programId)
             onEditRequested: function (programId) {
                 shell.openProgramEditor(programId);
             }
             onRulesRequested: shell.openProgramRules(programId)
             onStatsRequested: shell.openProgramStats(programId)
             onStrengthRequested: shell.openStrength(programId)
-            onDiaryRequested: shell.openDiary(programId)
+            onDiaryRequested: shell.openDiary(overview.programId)
             onActivated: shell.todayViewModel.reload(AppContext.currentUserId)
         }
     }

@@ -3,6 +3,8 @@
 #include "Domain/Program_Model.h"
 #include "Presentation/List_Model.h"
 
+#include <QTimer>
+
 #include <QObject>
 #include <QString>
 #include <QVector>
@@ -48,6 +50,7 @@ public:
 	// QML-мост. Имена в нижнем регистре первой буквы: внутренний стиль имён
 	// C++ не должен утекать в контракт экрана (§2 CODE_STYLE).
 	Q_INVOKABLE bool reload(const QString &in_user_id);
+	Q_INVOKABLE QString copyProgram(const QString &in_user_id, const QString &in_program_id);
 
 	// Пустой каталог — законное состояние, а не ошибка чтения: пользователь
 	// ещё ничего не создавал. Ошибка возникает только при сбое хранилища.
@@ -74,6 +77,8 @@ private:
 	AList_Model *Active_List;
 	AList_Model *Draft_List;
 	AList_Model *Finished_List;
+	QString User_Id;
+	QTimer Refresh_Timer;
 	QString Error_Key_Text;
 };
 //-------------------------------------------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 ﻿#include "Data/Database/Sql_Database.h"
 #include "Data/Program/Program_Repository.h"
+#include "Data/Program/Rule_Repository.h"
 #include "Domain/Program_Model.h"
 
 #include <QDate>
@@ -7,6 +8,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
 
 class AProgram_Repository_Test : public QObject
 {
@@ -27,6 +29,7 @@ private slots:
 	void loadFullAssemblesTree();
 	void deleteDraftRemovesOnlyDrafts();
 	void pauseClockSurvivesResume();
+	void copiesPlanAndRulesWithoutMovingProgress();
 
 private:
 	QString Make_Database_Path();
@@ -790,6 +793,58 @@ void AProgram_Repository_Test::pauseClockSurvivesResume()
 	QVERIFY(repository.Load_Program(program.ID, program));
 	QCOMPARE(program.Paused_On, QDate::currentDate().toString(Qt::ISODate));
 	QCOMPARE(program.Paused_Days, 3);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AProgram_Repository_Test::copiesPlanAndRulesWithoutMovingProgress()
+{
+	AsSql_Database database;
+	QVERIFY(database.Open(Make_Database_Path()));
+	AProgram_Repository repository(&database);
+	ARule_Repository rules(&database);
+	AProgram_Template_Service templates(&repository);
+	SPSMF_Template_Request request;
+	request.User_Id = "u1";
+	request.Start_Date = QDate::currentDate().addDays(-7).toString(Qt::ISODate);
+	request.Calories_Max = 1300;
+	request.Protein_Min = 180;
+	request.Carbs_Max = 25;
+	request.Fat_Max = 40;
+	QString original_id;
+	QVERIFY(templates.Create_PSMF_Draft("u1", request, original_id));
+	QVERIFY(repository.Change_State(original_id, EProgram_State::Active));
+
+	QVector<SProgram_Rule> original_rules;
+	QVERIFY(rules.Load_Rules(original_id, original_rules));
+	QVERIFY(!original_rules.isEmpty());
+	SRule_Checkin checkin;
+	checkin.ID = "checkin-original";
+	checkin.Rule_Id = original_rules.first().ID;
+	checkin.Program_Id = original_id;
+	checkin.Date = request.Start_Date;
+	checkin.Unit = To_String(original_rules.first().Display_Unit);
+	checkin.State = ECheckin_State::Done;
+	QVERIFY(rules.Save_Checkin(checkin));
+
+	QString copy_id;
+	QVERIFY(repository.Copy_Program("u1", original_id, copy_id));
+	SProgram copy;
+	QVERIFY(repository.Load_Program(copy_id, copy));
+	QCOMPARE(copy.Schedule_Kind, ESchedule_Kind::Rotation);
+	QCOMPARE(copy.State, EProgram_State::Draft);
+	QCOMPARE(copy.Term.Start_Date, QDate::currentDate().toString(Qt::ISODate));
+	QVERIFY(copy.Actual_Start_Date.isEmpty());
+	QVector<SProgram_Rule> copy_rules;
+	QVERIFY(rules.Load_Rules(copy_id, copy_rules));
+	QCOMPARE(copy_rules.size(), original_rules.size());
+	for (const SProgram_Rule &rule : copy_rules)
+		QVERIFY(std::none_of(original_rules.cbegin(), original_rules.cend(),
+		                     [&rule](const SProgram_Rule &original) { return original.ID == rule.ID; }));
+	QVector<SRule_Checkin> checkins;
+	QVERIFY(rules.Load_Program_Checkins_Range(copy_id, request.Start_Date, copy.Term.Start_Date, checkins));
+	QVERIFY(checkins.isEmpty());
+	QString active_id;
+	QVERIFY(repository.Get_Active_Program_Id("u1", active_id));
+	QCOMPARE(active_id, original_id);
 }
 //-------------------------------------------------------------------------------------------------------------
 QTEST_MAIN(AProgram_Repository_Test)

@@ -2,6 +2,7 @@
 #include "Data/Program/Measurement_Repository.h"
 #include "Data/Program/Program_Repository.h"
 #include "Data/Program/Rule_Repository.h"
+#include "Data/Users/Users_Repository.h"
 #include "Domain/Program_Template_Service.h"
 #include "Presentation/Program_Edit_VM.h"
 #include <QSqlQuery>
@@ -222,11 +223,34 @@ void AProgram_Template_Service_Test::realStorageAndEditorPreserveRotation()
 	QVERIFY(rules.Load_Rules(id, saved_rules));
 	QCOMPARE(saved_rules.size(), 4);
 	AsProgram_Service program_service(&programs);
-	Avm_Program_Edit editor(&programs, &rules, &program_service, 0);
+	AUsers_Repository users(0, &database);
+	Avm_Program_Edit editor(&programs, &rules, &program_service, &users);
 	QVERIFY(editor.Load("owner", id));
 	QVERIFY(editor.Is_Rotation());
 	QCOMPARE(editor.program_days()->Row_Count(), 4);
 	editor.setAutoSaveEnabled(true);
+	AsMacro_Calculator::SResult macro;
+	macro.Calories_Kcal = 2200;
+	macro.Protein_G = 155;
+	macro.Fat_G = 60;
+	macro.Carbs_G = 260;
+	QVERIFY(users.Save_Macro_Result("owner", macro));
+	QVERIFY(editor.generateRulesFromMacro("owner"));
+	QVERIFY(editor.generateRulesFromMacro("owner"));
+	QVector<Program_Model::SProgram_Rule> updated_rules;
+	QVERIFY(rules.Load_Rules(id, updated_rules));
+	QCOMPARE(updated_rules.size(), saved_rules.size());
+	for (int i = 0; i < saved_rules.size(); ++i)
+	{
+		const Program_Model::SProgram_Rule &rule = updated_rules.at(i);
+		QCOMPARE(rule.ID, saved_rules.at(i).ID);
+		if (rule.Code == "psmf_calories")
+		{
+			QVERIFY(rule.Has_Target_Exact);
+			QVERIFY(!rule.Has_Target_Max);
+			QCOMPARE(rule.Target_Exact, 2200.0);
+		}
+	}
 	QVERIFY(editor.setRepTolerance(3));
 	QVERIFY(editor.saveDraft());
 	QVector<Program_Model::SWeek_Slot> schedule;

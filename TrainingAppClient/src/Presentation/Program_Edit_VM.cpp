@@ -357,6 +357,7 @@ bool Avm_Program_Edit::Reset(const QString &in_user_id)
 	Clear_Error();
 
 	Draft = SProgram();
+	Weekly_Variations = false;
 	Draft_Targets.clear();
 	Draft_Days.clear();
 	Draft_Exercises.clear();
@@ -493,7 +494,8 @@ bool Avm_Program_Edit::Resume_Draft(const QString &in_user_id)
 
 	for (int i = 0; i < programs.size(); ++i)
 	{
-		if (programs.at(i).State == EProgram_State::Draft)
+		if (programs.at(i).State == EProgram_State::Draft && programs.at(i).Sync_State != ESync_State::Synced &&
+		    programs.at(i).Source_Kind == EProgram_Source_Kind::Scratch)
 			return Load(in_user_id, programs.at(i).ID);
 	}
 
@@ -592,6 +594,8 @@ bool Avm_Program_Edit::Load(const QString &in_user_id, const QString &in_program
 	// Черновик заменяется целиком: иначе семь дней из reset() остались бы
 	// поверх загруженных и экран показал бы дни не той программы.
 	Draft = program;
+	Weekly_Variations =
+	    Program_Repository_Instance->Server_Program_Snapshot(program.ID).value("distinct_weeks").toBool();
 	Draft_Targets = targets;
 	Draft_Days = days;
 	Draft_Exercises = exercises;
@@ -1000,6 +1004,36 @@ bool Avm_Program_Edit::removeRule(int in_index)
 	return Remove_Rule(in_index);
 }
 //-------------------------------------------------------------------------------------------------------------
+bool Avm_Program_Edit::setRuleTarget(const QString &in_rule_id, double in_value)
+{
+	Clear_Error();
+	if (!std::isfinite(in_value) || in_value < 0)
+		return Set_Error("rule_target_invalid");
+
+	for (SProgram_Rule &rule : Draft_Rules)
+	{
+		if (rule.ID != in_rule_id)
+			continue;
+		if (Get_Rule_Kind(rule) != ERule_Kind::Measurable ||
+		    rule.Has_Target_Min + rule.Has_Target_Max + rule.Has_Target_Exact != 1)
+			return Set_Error("rule_target_kind_invalid");
+
+		if (rule.Has_Target_Min)
+			rule.Target_Min = in_value;
+		else if (rule.Has_Target_Max)
+			rule.Target_Max = in_value;
+		else
+			rule.Target_Exact = in_value;
+
+		Rules->Update_Rows(Program_Rows::Build_Rules(Draft_Rules, {}), "ruleId");
+		emit changed();
+		Persist_Draft();
+		return true;
+	}
+
+	return Set_Error("rule_not_found");
+}
+//-------------------------------------------------------------------------------------------------------------
 bool Avm_Program_Edit::removeTarget(int in_index)
 {
 	return Remove_Target(in_index);
@@ -1057,6 +1091,7 @@ bool Avm_Program_Edit::Generate_Rules_From_Macro(const QString &in_user_id)
 	struct SMacro_Rule
 	{
 		const char *Code;
+		const char *Template_Code;
 		const char *Title;
 		ERule_Metric Metric;
 		ERule_Display_Unit Unit;
@@ -1064,10 +1099,10 @@ bool Avm_Program_Edit::Generate_Rules_From_Macro(const QString &in_user_id)
 	};
 
 	static const SMacro_Rule macro_rules[] = {
-	    {"macro_protein", "Белок", ERule_Metric::ProteinGrams, ERule_Display_Unit::G, false},
-	    {"macro_carbs", "Углеводы", ERule_Metric::CarbGrams, ERule_Display_Unit::G, false},
-	    {"macro_fat", "Жиры", ERule_Metric::FatGrams, ERule_Display_Unit::G, false},
-	    {"macro_calories", "Калории", ERule_Metric::CaloriesKcal, ERule_Display_Unit::Kcal, true},
+	    {"macro_protein", "psmf_protein", "Белок", ERule_Metric::ProteinGrams, ERule_Display_Unit::G, false},
+	    {"macro_carbs", "psmf_carbs", "Углеводы", ERule_Metric::CarbGrams, ERule_Display_Unit::G, false},
+	    {"macro_fat", "psmf_fat", "Жиры", ERule_Metric::FatGrams, ERule_Display_Unit::G, false},
+	    {"macro_calories", "psmf_calories", "Калории", ERule_Metric::CaloriesKcal, ERule_Display_Unit::Kcal, true},
 	};
 
 	const double values[] = {macro.Protein_G, macro.Carbs_G, macro.Fat_G, macro.Calories_Kcal};
@@ -1077,21 +1112,21 @@ bool Avm_Program_Edit::Generate_Rules_From_Macro(const QString &in_user_id)
 		const SMacro_Rule &entry = macro_rules[i];
 		const QString code = QString::fromLatin1(entry.Code);
 		SProgram_Rule rule;
-		bool found = false;
+		int rule_index = -1;
 
 		// Идемпотентность: повторная генерация обновляет цели, а не плодит
 		// дубликаты того же правила.
 		for (int j = 0; j < Draft_Rules.size(); ++j)
 		{
-			if (Draft_Rules.at(j).Code == code)
+			if (Draft_Rules.at(j).Code == code || Draft_Rules.at(j).Code == QLatin1String(entry.Template_Code))
 			{
 				rule = Draft_Rules.at(j);
-				found = true;
+				rule_index = j;
 				break;
 			}
 		}
 
-		if (!found)
+		if (rule_index < 0)
 		{
 			rule.ID = New_Id();
 			rule.Program_Id = Created_Program_Id;
@@ -1117,17 +1152,8 @@ bool Avm_Program_Edit::Generate_Rules_From_Macro(const QString &in_user_id)
 		rule.Target_Exact = values[i];
 		rule.Has_Target_Exact = entry.Is_Exact;
 
-		if (found)
-		{
-			for (int j = 0; j < Draft_Rules.size(); ++j)
-			{
-				if (Draft_Rules.at(j).Code == code)
-				{
-					Draft_Rules[j] = rule;
-					break;
-				}
-			}
-		}
+		if (rule_index >= 0)
+			Draft_Rules[rule_index] = rule;
 		else
 		{
 			Draft_Rules.append(rule);

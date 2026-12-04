@@ -380,7 +380,7 @@ bool AUsers_Repository::Load_Macro_Result(const QString &in_user_id, AsMacro_Cal
 		return false;
 
 	query.prepare("SELECT macro_calculated_at, macro_bmr_kcal, macro_tdee_kcal, macro_calories_kcal, macro_protein_g, "
-	              "macro_fat_g, macro_carbs_g FROM profile_local WHERE user_id = ?");
+	              "macro_fat_g, macro_carbs_g, macro_goal, macro_goal_percent FROM profile_local WHERE user_id = ?");
 	query.addBindValue(in_user_id);
 
 	if (!query.exec() || !query.next())
@@ -396,6 +396,8 @@ bool AUsers_Repository::Load_Macro_Result(const QString &in_user_id, AsMacro_Cal
 	out_result.Protein_G = query.value(4).toDouble();
 	out_result.Fat_G = query.value(5).toDouble();
 	out_result.Carbs_G = query.value(6).toDouble();
+	out_result.Goal = query.value(7).toString();
+	out_result.Goal_Percent = query.value(8).toDouble();
 
 	return true;
 }
@@ -413,11 +415,12 @@ bool AUsers_Repository::Save_Macro_Result(const QString &in_user_id, const AsMac
 	// общий upsert затирал бы чужие поля пустыми значениями.
 	query.prepare("INSERT INTO profile_local(user_id, level, goal, workouts_per_week, macro_calculated_at, "
 	              "macro_bmr_kcal, macro_tdee_kcal, macro_calories_kcal, macro_protein_g, macro_fat_g, macro_carbs_g, "
-	              "updated_at) VALUES(?, '', '', 0, ?, ?, ?, ?, ?, ?, ?, ?) "
+	              "macro_goal, macro_goal_percent, updated_at) VALUES(?, '', '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
 	              "ON CONFLICT(user_id) DO UPDATE SET macro_calculated_at = excluded.macro_calculated_at, "
 	              "macro_bmr_kcal = excluded.macro_bmr_kcal, macro_tdee_kcal = excluded.macro_tdee_kcal, "
 	              "macro_calories_kcal = excluded.macro_calories_kcal, macro_protein_g = excluded.macro_protein_g, "
 	              "macro_fat_g = excluded.macro_fat_g, macro_carbs_g = excluded.macro_carbs_g, "
+	              "macro_goal = excluded.macro_goal, macro_goal_percent = excluded.macro_goal_percent, "
 	              "updated_at = excluded.updated_at");
 	query.addBindValue(in_user_id);
 	query.addBindValue(now);
@@ -427,6 +430,8 @@ bool AUsers_Repository::Save_Macro_Result(const QString &in_user_id, const AsMac
 	query.addBindValue(in_result.Protein_G);
 	query.addBindValue(in_result.Fat_G);
 	query.addBindValue(in_result.Carbs_G);
+	query.addBindValue(in_result.Goal);
+	query.addBindValue(in_result.Goal_Percent);
 	query.addBindValue(now);
 
 	if (!query.exec())

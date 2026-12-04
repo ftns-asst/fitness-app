@@ -76,7 +76,7 @@ void AMacro_VM_Test::calculationPersistsResultForNextOpen()
 
 	vm.setToday("2026-10-09");
 	QVERIFY(vm.load("macro-vm-user"));
-	QVERIFY(vm.calculate("macro-vm-user", 82, 180, false, "1994-05-17", "moderate", "maintain"));
+	QVERIFY(vm.calculate("macro-vm-user", 82, 180, false, "1994-05-17", "moderate", "fatLoss", 7.5));
 
 	const double calories = vm.calories_kcal();
 	const double protein = vm.protein_g();
@@ -89,6 +89,8 @@ void AMacro_VM_Test::calculationPersistsResultForNextOpen()
 	QVERIFY(vm.Has_Result());
 	QCOMPARE(vm.calories_kcal(), calories);
 	QCOMPARE(vm.protein_g(), protein);
+	QCOMPARE(vm.goal(), QString("fatLoss"));
+	QCOMPARE(vm.goal_percent(), 7.5);
 	QVERIFY(!vm.calculated_at().isEmpty());
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -138,6 +140,11 @@ void AMacro_VM_Test::sexComesFromProfileCache()
 
 	vm.setToday("2026-10-09");
 	QVERIFY(vm.load("macro-sex-user"));
+	QCOMPARE(vm.height_cm(), 168.0);
+	QCOMPARE(vm.weight_kg(), 62.0);
+	QCOMPARE(vm.profile_age(), 30);
+	QVERIFY(vm.calculate("macro-sex-user", vm.weight_kg(), vm.height_cm(), vm.is_female(), "", "moderate", "maintain",
+	                     0, vm.profile_age()));
 	QVERIFY(vm.Has_Gender());
 	QCOMPARE(vm.is_female(), true);
 }

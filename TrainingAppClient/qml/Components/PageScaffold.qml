@@ -37,6 +37,7 @@ Rectangle {
     // области вокруг контента на широком экране тоже листал страницу
     // (`qml/Components/DragToScroll.qml`).
     property Component scrollViewComponent: null
+    property bool overlayScrollHeader: false
     property Component scrollHero: null
     property bool heroExtendsToTop: false
     property real heroOverlap: 0
@@ -256,6 +257,7 @@ Rectangle {
         active: scaffold.scrollHeader !== null
         sourceComponent: scaffold.scrollHeader
         height: item ? item.implicitHeight : 0
+        z: scaffold.overlayScrollHeader ? 1 : 0
     }
     Loader {
         id: scrollViewLoader
@@ -278,7 +280,7 @@ Rectangle {
         anchors.leftMargin: scaffold.scrollHero ? 0 : Spacing.screenPadding
         anchors.right: parent.right
         anchors.rightMargin: scaffold.scrollHero ? 0 : Spacing.screenPadding
-        anchors.top: scrollHeaderLoader.bottom
+        anchors.top: scaffold.overlayScrollHeader ? scrollHeaderLoader.top : scrollHeaderLoader.bottom
         bottomMargin: Spacing.sectionGap
         boundsBehavior: scaffold.elasticScroll ? Flickable.DragAndOvershootBounds : Flickable.StopAtBounds
         clip: true

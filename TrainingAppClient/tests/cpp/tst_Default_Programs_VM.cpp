@@ -1,7 +1,10 @@
+#include "Data/Database/Sql_Database.h"
+#include "Data/Exercises/Exercises_Repository.h"
 #include "Data/Network/Http_Client.h"
 #include "Presentation/Default_Programs_VM.h"
 #include "Support/Test_Http_Server.h"
 
+#include <QTemporaryDir>
 #include <QtTest>
 
 class ADefault_Programs_VM_Test : public QObject
@@ -14,6 +17,7 @@ private slots:
 	void opensLiveCatalogDetails();
 	void distinguishesEmptyCatalogFromMalformedResponse();
 	void newerFilterIgnoresLateResponse();
+	void loadsSelectedWeekImagesFromThePublicCatalog();
 };
 
 //-------------------------------------------------------------------------------------------------------------
@@ -138,6 +142,53 @@ void ADefault_Programs_VM_Test::newerFilterIgnoresLateResponse()
 	QTRY_COMPARE(replies.size(), 2);
 	QVERIFY(catalog.loaded());
 	QVERIFY(catalog.errorKey().isEmpty());
+}
+//-------------------------------------------------------------------------------------------------------------
+void ADefault_Programs_VM_Test::loadsSelectedWeekImagesFromThePublicCatalog()
+{
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	AsSql_Database database;
+	QVERIFY(database.Open(directory.filePath("plan-media.sqlite")));
+	AExercises_Repository exercises(&http, 0, &database);
+	Avm_Default_Programs catalog(&http, &exercises);
+	const QString program_id = "068a58aa-9345-4a1c-b951-e19894566198";
+	const QString press_id = "aaaaaaaa-1111-2222-3333-444444444444";
+	const QString squat_id = "bbbbbbbb-1111-2222-3333-444444444444";
+	STest_Http_Response response;
+	response.Body = R"({"id":"068a58aa-9345-4a1c-b951-e19894566198","name":"Upper","weeks_count":2,
+		"workouts":[{"week_number":1,"template":{"exercises":[
+			{"exercise_id":"aaaaaaaa-1111-2222-3333-444444444444","exercise_name":"Press"},
+			{"exercise_id":"aaaaaaaa-1111-2222-3333-444444444444","exercise_name":"Press"}]}},
+			{"week_number":2,"template":{"exercises":[
+			{"exercise_id":"bbbbbbbb-1111-2222-3333-444444444444","exercise_name":"Squat"}]}}]})";
+	server.Enqueue_Response(response);
+	catalog.loadDetail(program_id);
+	QTRY_VERIFY(!catalog.detailLoading());
+	QVERIFY(catalog.detailErrorKey().isEmpty());
+
+	response.Body = R"([{"id":"cccccccc-1111-2222-3333-444444444444","name":"Press"},
+		{"id":"aaaaaaaa-1111-2222-3333-444444444444","name":"Press",
+		"media":{"type":"image","presignedUrl":"https://minio.example/press.jpg"}}])";
+	server.Enqueue_Response(response);
+	catalog.loadWeekImages(1);
+	QTRY_COMPARE(QUrl(catalog.exerciseImages().value(press_id).toString()).path(), QString("/press.jpg"));
+	QCOMPARE(server.Request_Count(), 2);
+	QVERIFY(server.Request_At(1).Target.contains("search=Press"));
+	QVERIFY(!server.Request_At(1).Headers.contains("authorization"));
+
+	response.Body = R"([{"id":"bbbbbbbb-1111-2222-3333-444444444444","name":"Squat",
+		"media":{"type":"video","presignedUrl":"https://minio.example/squat.mp4"}}])";
+	server.Enqueue_Response(response);
+	catalog.loadWeekImages(2);
+	QTRY_COMPARE(exercises.Media_For(squat_id).Type, QString("video"));
+	QVERIFY(catalog.exerciseImages().isEmpty());
+	catalog.loadWeekImages(1);
+	QVERIFY(catalog.exerciseImages().contains(press_id));
+	QCOMPARE(server.Request_Count(), 3);
 }
 //-------------------------------------------------------------------------------------------------------------
 QTEST_GUILESS_MAIN(ADefault_Programs_VM_Test)

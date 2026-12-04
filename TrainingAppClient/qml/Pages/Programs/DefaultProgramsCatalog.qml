@@ -140,37 +140,18 @@ Column {
     Repeater {
         model: catalog.viewModel ? catalog.viewModel.programs : []
 
-        delegate: AppCard {
-            id: programCard
-
+        delegate: CatalogProgramRow {
             required property var modelData
 
-            spacing: Spacing.itemGap
+            objectName: "defaultProgramOpen"
+            programId: modelData.id
+            title: modelData.name
+            goal: modelData.goal === "fat_loss" ? "fatLoss" : modelData.goal || ""
+            weeksTotal: modelData.weeks_count || 0
+            detail: modelData.days_per_week > 0 ? qsTr("%1 тр. в неделю").arg(modelData.days_per_week) : ""
             width: parent.width
 
-            Label {
-                color: Theme.textPrimary
-                font: Typography.sectionTitle
-                text: programCard.modelData.name
-                textFormat: Text.PlainText
-                width: parent.width
-                wrapMode: Text.WordWrap
-            }
-            Label {
-                color: Theme.textSecondary
-                font: Typography.body
-                text: qsTr("Недель: %1 · тренировок в неделю: %2").arg(programCard.modelData.weeks_count).arg(programCard.modelData.days_per_week)
-                width: parent.width
-                wrapMode: Text.WordWrap
-            }
-            AppButton {
-                objectName: "defaultProgramOpen"
-                text: qsTr("Подробнее")
-                variant: AppButton.Secondary
-                width: parent.width
-
-                onClicked: catalog.programRequested(programCard.modelData.id)
-            }
+            onOpenRequested: id => catalog.programRequested(id)
         }
     }
 }

@@ -283,6 +283,10 @@ ApplicationWindow {
         }
     }
 
+    // Фон рисуется под системными полосами, а отступы для элементов задаёт deviceScreen.
+    flags: Qt.Window | (Qt.platform.os === "android" && !framed ? Qt.ExpandedClientAreaHint : 0)
+    topPadding: 0
+    bottomPadding: 0
     color: framed ? "#101216" : Theme.background
     height: framed ? deviceHeight + bezel * 2 : argNumber("--height", 820)
     minimumHeight: 640
@@ -322,13 +326,22 @@ ApplicationWindow {
             diagTimer.start();
         }
 
+        Qt.callLater(window.updateSystemBars);
+    }
+
+    function updateSystemBars() {
         PlatformChrome.applyChrome(Theme.darkMode);
     }
 
-    // Системные полосы Android перекрашиваются под тему (no-op на десктопе).
+    // При возврате фокуса системные полосы снова принадлежат окну приложения.
+    onActiveChanged: {
+        if (active)
+            Qt.callLater(window.updateSystemBars);
+    }
+
     Connections {
         function onDarkModeChanged() {
-            PlatformChrome.applyChrome(Theme.darkMode);
+            Qt.callLater(window.updateSystemBars);
         }
 
         target: Theme
@@ -552,11 +565,11 @@ ApplicationWindow {
 
         anchors.centerIn: parent
         clip: true
-        height: window.framed ? window.deviceHeight : window.height
+        height: window.framed ? window.deviceHeight : parent.height
 
         // Responsive: на широком десктопном окне контент не растягивается на всю
         // ширину, а остаётся в телефонной пропорции и центрируется (§6.3).
-        width: window.framed ? window.deviceWidth : Math.min(window.width, Theme.contentMaxWidth)
+        width: window.framed ? window.deviceWidth : Math.min(parent.width, Theme.contentMaxWidth)
 
         Rectangle {
             anchors.fill: parent

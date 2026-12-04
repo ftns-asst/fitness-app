@@ -20,6 +20,7 @@ private slots:
 	void activityLevelRaisesCalories();
 	void fatLossGoalCreatesDeficit();
 	void muscleGoalCreatesSurplus();
+	void usesRequestedPercentageForDeficitAndSurplus();
 	// Каждый уровень активности из перечня — источник завышения: неизвестный
 	// уровень молча занижал бы расчёт, и человек получил бы «норму» для
 	// сидячего человека, тренирующегося пять раз в неделю.
@@ -143,6 +144,33 @@ void AMacro_Calculator_Test::muscleGoalCreatesSurplus()
 	QVERIFY(calculator.Calculate(input, muscle, error_key));
 
 	QVERIFY(muscle.Calories_Kcal > maintain.Tdee_Kcal);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AMacro_Calculator_Test::usesRequestedPercentageForDeficitAndSurplus()
+{
+	AsMacro_Calculator calculator;
+	AsMacro_Calculator::SInput input = Valid_Input();
+	AsMacro_Calculator::SResult result;
+	QString error_key;
+	input.Goal_Percent = 7.5;
+
+	input.Goal = "fatLoss";
+	QVERIFY(calculator.Calculate(input, result, error_key));
+	QVERIFY(qAbs(result.Calories_Kcal - result.Tdee_Kcal * 0.925) <= 2.5);
+	QCOMPARE(result.Goal_Percent, 7.5);
+
+	input.Goal = "muscle";
+	QVERIFY(calculator.Calculate(input, result, error_key));
+	QVERIFY(qAbs(result.Calories_Kcal - result.Tdee_Kcal * 1.075) <= 2.5);
+
+	input.Goal_Percent = 101;
+	QVERIFY(!calculator.Calculate(input, result, error_key));
+	QCOMPARE(error_key, QString("macro_goal_percent_out_of_range"));
+
+	input.Goal = "maintain";
+	QVERIFY(calculator.Calculate(input, result, error_key));
+	QCOMPARE(result.Calories_Kcal, result.Tdee_Kcal);
+	QCOMPARE(result.Goal_Percent, 0.0);
 }
 //-------------------------------------------------------------------------------------------------------------
 void AMacro_Calculator_Test::unknownActivityFallsBackToSedentary()

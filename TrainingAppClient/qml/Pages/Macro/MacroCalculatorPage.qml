@@ -38,14 +38,24 @@ PageScaffold {
     property double weightValue: 0
     property double heightValue: 0
     property string birthDate: ""
+    property int ageValue: 0
     property string activityLevel: "moderate"
     property int modeIndex: 0
     property bool isFemaleSelected: false
+    property real deficitPercent: 15
+    property real surplusPercent: 10
+    property string calculatedInputs: ""
+    readonly property string currentMode: page.modes[page.modeIndex] || "maintain"
+    readonly property real currentPercent: currentMode === "fatLoss" ? deficitPercent : currentMode === "muscle" ? surplusPercent : 0
+    readonly property bool hasProfileAge: page.hasModel && page.viewModel.profileAge > 0
+    readonly property bool validDraft: (!percentStepper.visible || percentStepper.inputValid) && (!ageStepper.visible || ageStepper.inputValid)
+    readonly property bool hasCurrentResult: page.hasResult && page.validDraft && page.calculatedInputs === page.inputKey()
 
     Component.onCompleted: {
         if (page.hasModel) {
             page.viewModel.load(page.currentUserId());
             page.initFromModel();
+            page.calculatedInputs = page.inputKey();
         }
     }
 
@@ -60,6 +70,8 @@ PageScaffold {
     property string applyError: ""
 
     function applyRules() {
+        if (!page.hasCurrentResult)
+            return;
         if (typeof ProgramEditVM === "undefined" || ProgramEditVM === null) {
             page.applyError = qsTr("Настройка программы закрыта — откройте её заново");
             return;
@@ -87,7 +99,17 @@ PageScaffold {
 
         if (page.viewModel.hasBirthDate)
             page.birthDate = page.viewModel.birthDate;
+        if (page.hasProfileAge)
+            page.ageValue = page.viewModel.profileAge;
         page.isFemaleSelected = page.viewModel.isFemale === true;
+
+        const savedMode = page.modes.indexOf(page.viewModel.goal);
+        if (savedMode >= 0)
+            page.modeIndex = savedMode;
+        if (savedMode === 1)
+            page.deficitPercent = page.viewModel.goalPercent;
+        else if (savedMode === 2)
+            page.surplusPercent = page.viewModel.goalPercent;
 
         const level = page.viewModel.activityLevel;
 
@@ -98,13 +120,13 @@ PageScaffold {
     readonly property var modes: ["maintain", "fatLoss", "muscle"]
 
     function modeCaption(index) {
-        const captions = [qsTr("Поддержание"), qsTr("Дефицит 15 %"), qsTr("Профицит 10 %")];
+        const captions = [qsTr("Поддержание"), qsTr("Дефицит"), qsTr("Профицит")];
 
         return index >= 0 && index < captions.length ? captions[index] : "";
     }
 
     function modeDescription(index) {
-        const descriptions = [qsTr("Ешьте столько же, сколько тратите. Вес держится."), qsTr("Уменьшаем калорийность — темп похудения около 0,5 кг в неделю."), qsTr("Добавляем 10 % — набор массы с контролем жиров.")];
+        const descriptions = [qsTr("Калорийность равна расчётному расходу энергии."), qsTr("Вычитается выбранный процент от расчётного расхода энергии."), qsTr("К расчётному расходу энергии прибавляется выбранный процент.")];
 
         return index >= 0 && index < descriptions.length ? descriptions[index] : "";
     }
@@ -129,10 +151,11 @@ PageScaffold {
     // знает про язык интерфейса.
     function errorText() {
         const texts = {
-            macro_age_out_of_range: qsTr("Укажите дату рождения: расчёт верен с 14 лет."),
+            macro_age_out_of_range: qsTr("Проверьте возраст. Допустимо от 14 до 100 лет."),
             macro_activity_required: qsTr("Выберите уровень активности."),
             macro_below_bmr: qsTr("Получилось меньше, чем основной обмен. Уточните параметры."),
             macro_height_out_of_range: qsTr("Проверьте рост: нужен от 100 до 250 см."),
+            macro_goal_percent_out_of_range: qsTr("Укажите процент от 0 до 100."),
             macro_no_space_for_carbs: qsTr("При таких параметрах белок и жиры не оставляют места углеводам."),
             macro_params_save_failed: qsTr("Не удалось сохранить параметры"),
             macro_weight_out_of_range: qsTr("Проверьте вес: нужен от 20 до 300 кг.")
@@ -181,13 +204,15 @@ PageScaffold {
         return qsTr("Расчёт ориентировочный: при болезнях, беременности или диете спросите врача.");
     }
 
+    function inputKey() {
+        return JSON.stringify([page.weightValue, page.heightValue, page.isFemaleSelected, page.hasProfileAge ? page.ageValue : page.birthDate, page.activityLevel, page.currentMode, page.currentPercent]);
+    }
+
     function calculate() {
-        if (!page.hasModel)
+        if (!page.hasModel || !page.validDraft)
             return;
-
-        const mode = page.modeIndex >= 0 && page.modeIndex < page.modes.length ? page.modes[page.modeIndex] : "maintain";
-
-        page.viewModel.calculate(page.currentUserId(), page.weightValue, page.heightValue, page.isFemaleSelected, page.birthDate, page.activityLevel, mode);
+        if (page.viewModel.calculate(page.currentUserId(), page.weightValue, page.heightValue, page.isFemaleSelected, page.birthDate, page.activityLevel, page.currentMode, page.currentPercent, page.hasProfileAge ? page.ageValue : 0))
+            page.calculatedInputs = page.inputKey();
     }
     // — Форма параметров —
     AppCard {
@@ -197,7 +222,7 @@ PageScaffold {
         Label {
             color: Theme.textMuted
             font: Typography.caption
-            text: qsTr("Вес подставляется из последнего замера тела; укажите дату рождения, рост и активность.")
+            text: qsTr("Заполненные данные берутся из профиля. Здесь их можно изменить для этого расчёта.")
             width: parent.width
             wrapMode: Text.WordWrap
         }
@@ -247,10 +272,23 @@ PageScaffold {
             label: qsTr("Дата рождения")
             value: page.birthDate
             width: parent.width
+            visible: !page.hasProfileAge
 
             onEdited: function (isoDate) {
                 page.birthDate = isoDate;
             }
+        }
+        CompactStepper {
+            id: ageStepper
+
+            objectName: "macroProfileAge"
+            from: 14
+            to: 100
+            label: qsTr("Возраст, лет")
+            value: page.ageValue
+            visible: page.hasProfileAge
+            width: parent.width
+            onEdited: value => page.ageValue = value
         }
         RowLayout {
             spacing: Spacing.itemGap
@@ -329,11 +367,29 @@ PageScaffold {
         width: parent.width
         wrapMode: Text.WordWrap
     }
+    CompactStepper {
+        id: percentStepper
+
+        objectName: "macroGoalPercent"
+        decimals: 1
+        from: 0
+        to: 100
+        label: page.currentMode === "fatLoss" ? qsTr("Дефицит, %") : qsTr("Профицит, %")
+        value: page.currentPercent
+        visible: page.currentMode !== "maintain"
+        width: parent.width
+        onEdited: value => {
+            if (page.currentMode === "fatLoss")
+                page.deficitPercent = value;
+            else
+                page.surplusPercent = value;
+        }
+    }
     // — Результат —
     Label {
         color: Theme.textSecondary
         font: Typography.captionStrong
-        text: qsTr("Результат")
+        text: page.hasCurrentResult ? qsTr("Результат") : qsTr("Последний расчёт")
         visible: page.hasResult
         width: parent.width
     }
@@ -441,6 +497,7 @@ PageScaffold {
     footer: RowLayout {
         AppButton {
             Layout.fillWidth: true
+            enabled: page.validDraft
             text: qsTr("Рассчитать")
             variant: AppButton.Primary
 
@@ -451,9 +508,10 @@ PageScaffold {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             onClicked: page.applyRules()
-            text: qsTr("Создать правила в программе")
+            text: qsTr("Применить к программе")
             variant: AppButton.Primary
             visible: page.applyToProgram && page.hasResult
+            enabled: page.hasCurrentResult
         }
     }
 }

@@ -259,6 +259,31 @@ bool AsSql_Database::Migrate()
 		return false;
 	}
 
+	if (version < 16 &&
+	    (!Add_Column_If_Missing("program_server_links", "server_snapshot", "TEXT") ||
+	     !Execute_SQL("CREATE TABLE IF NOT EXISTS program_server_records (account_id TEXT PRIMARY KEY NOT NULL, "
+	                  "records_json TEXT NOT NULL)") ||
+	     !Write_Schema_Version(16)))
+	{
+		Database_Handle->rollback();
+		return false;
+	}
+
+	if (version < 17 && (!Add_Column_If_Missing("programs", "copied_week_plan", "TEXT") || !Write_Schema_Version(17)))
+	{
+		Database_Handle->rollback();
+		return false;
+	}
+
+	if (version < 18 &&
+	    (!Add_Column_If_Missing("profile_local", "macro_goal", "TEXT") ||
+	     !Add_Column_If_Missing("profile_local", "macro_goal_percent", "REAL") ||
+	     !Write_Schema_Version(18)))
+	{
+		Database_Handle->rollback();
+		return false;
+	}
+
 	// Каталог упражнений проверяется при каждом открытии, а не только при
 	// создании схемы: базы, созданные до появления каталога, остались бы с
 	// пустой exercises, и создание любой программы молча отвергалось бы FK.
@@ -331,7 +356,7 @@ int AsSql_Database::Get_Current_Schema_Version()
 	// замера в целях. CHECK ключа не ALTER'ится, поэтому goal_targets
 	// пересоздаётся с переносом строк (приём v7 to v8).
 	// v11 — заметки дневника: отдельная запись на пользователя и дату (T3).
-	return 15;
+	return 18;
 }
 //-------------------------------------------------------------------------------------------------------------
 bool AsSql_Database::Ensure_Directory(const QString &in_path)

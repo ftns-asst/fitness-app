@@ -18,6 +18,7 @@ AppCard {
     property string badgeObjectName: ""
     property string errorText: ""
     property bool expanded: false
+    property bool keepPreviewVisible: false
     property alias body: bodyColumn.data
     property alias preview: previewColumn.data
 
@@ -114,9 +115,9 @@ AppCard {
     }
     Item {
         width: parent.width
-        height: card.expanded ? 0 : previewColumn.implicitHeight
+        height: card.expanded && !card.keepPreviewVisible ? 0 : previewColumn.implicitHeight
         visible: height > 0
-        enabled: !card.expanded
+        enabled: !card.expanded || card.keepPreviewVisible
         clip: true
         Behavior on height {
             NumberAnimation {

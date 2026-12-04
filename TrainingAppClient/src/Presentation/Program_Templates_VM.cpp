@@ -11,6 +11,12 @@ Avm_Program_Templates::Avm_Program_Templates(AProgram_Template_Service *in_servi
 {
 }
 //-------------------------------------------------------------------------------------------------------------
+bool Avm_Program_Templates::createPsmfDraft(const QString &in_user_id, const QString &in_start_date)
+{
+	const QVariantMap preset{{"caloriesMax", 1300.0}, {"proteinMin", 180.0}, {"carbsMax", 25.0}, {"fatMax", 25.0}};
+	return Create_Draft(in_user_id, in_start_date, preset, {});
+}
+//-------------------------------------------------------------------------------------------------------------
 bool Avm_Program_Templates::createDraft(const QString &in_user_id, const QString &in_start_date,
                                         const QVariantMap &in_preset, const QVariantMap &in_measurements)
 {

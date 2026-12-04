@@ -26,15 +26,27 @@ PageScaffold {
     signal finished
 
     function submitLabel() {
-        return page.hasViewModel && page.viewModel.selected ? qsTr("Сохранить изменения") : qsTr("Создать упражнение");
+        if (page.hasViewModel && page.viewModel.busy)
+            return qsTr("Сохраняем…");
+        if (page.hasViewModel && page.viewModel.selected)
+            return qsTr("Сохранить изменения");
+        return page.hasViewModel && page.viewModel.isPublic ? qsTr("Опубликовать упражнение") : qsTr("Создать упражнение");
     }
 
     title: page.hasViewModel && page.viewModel.selected ? qsTr("Правка упражнения") : qsTr("Своё упражнение")
 
     Component.onCompleted: {
         if (page.hasViewModel) {
-            page.viewModel.reset();
+            nameField.text = page.viewModel.name;
+            descriptionArea.syncFromViewModel();
             page.viewModel.loadCatalogs();
+        }
+    }
+    Connections {
+        target: page.viewModel
+
+        function onSaved(exerciseId) {
+            page.finished();
         }
     }
     Component.onDestruction: {
@@ -49,7 +61,7 @@ PageScaffold {
         // повторный удаляет.
         AppButton {
             Layout.fillWidth: true
-            enabled: page.hasViewModel
+            enabled: page.hasViewModel && !page.viewModel.busy
             text: page.deleteArmed ? qsTr("Точно удалить?") : qsTr("Удалить")
             variant: page.deleteArmed ? AppButton.Primary : AppButton.Secondary
             visible: page.hasViewModel && page.viewModel.selected
@@ -65,7 +77,8 @@ PageScaffold {
         }
         AppButton {
             Layout.fillWidth: true
-            enabled: page.hasViewModel
+            objectName: "saveExerciseButton"
+            enabled: page.hasViewModel && !page.viewModel.busy
             text: page.submitLabel()
             variant: AppButton.Primary
 
@@ -190,7 +203,7 @@ PageScaffold {
 
         surfaceColor: Theme.surface
 
-        onTextChanged: {
+        onTextEdited: {
             if (page.hasViewModel)
                 page.viewModel.name = text;
         }
@@ -305,6 +318,8 @@ PageScaffold {
                 id: visibilitySelector
 
                 Layout.fillWidth: true
+                enabled: page.hasViewModel && !page.viewModel.busy
+                objectName: "exerciseVisibilitySelector"
                 currentIndex: page.hasViewModel && page.viewModel.isPublic ? 1 : 0
                 items: [qsTr("Приватное"), qsTr("Публичное")]
 

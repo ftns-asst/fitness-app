@@ -55,6 +55,7 @@ TestCase {
         programEditStub.goal = 0;
         programEditStub.hasDraft = false;
         programEditStub.weeks = 0;
+        programEditStub.rules.clear();
         createdSpy.clear();
 
         page = createTemporaryObject(programEditPageComponent, testCase);
@@ -96,6 +97,55 @@ TestCase {
         compare(rules.expanded, false);
         compare(programEditStub.title, "Моя программа");
         verify(testCase.findByName(page, "programEditPrimaryButton").visible);
+    }
+    function test_selectedRuleShowsTitleCategoryAndLocalizedGoal() {
+        programEditStub.hasDraft = true;
+        programEditStub.rules.append({
+            title: "Белок",
+            category: "nutrition",
+            goalMin: 140,
+            targetUnit: "g",
+            displayText: "≥ 140 g"
+        });
+        const section = testCase.findByName(page, "programEditRules");
+        compare(section.summary, "Белок");
+        page.showSection(3);
+        const card = testCase.findByName(section, "programEditRule_0");
+        verify(card !== null);
+        compare(card.title, "Белок");
+        compare(RuleTexts.categoryTitle(card.category), "Питание");
+        compare(card.detail, "≥ 140\u00a0г");
+        compare(RuleTexts.goalText({
+            goalMin: 7,
+            goalMax: 9,
+            targetUnit: "hours"
+        }), "7–9\u00a0ч");
+        compare(RuleTexts.goalText({
+            isAdvice: true,
+            displayText: "Лёгкая разминка"
+        }), "Лёгкая разминка");
+    }
+    function test_weekStripStaysInPlaceWhenCardExpands() {
+        const card = testCase.findByName(page, "programEditWeek");
+        const strip = testCase.findByName(card, "programEditWeekStrip");
+        verify(strip !== null);
+        tryVerify(() => strip.visible && strip.enabled);
+        const heading = testCase.findByName(card, "disclosureHeading");
+        tryVerify(() => strip.mapToItem(card, 0, 0).y >= heading.height);
+        const y = strip.mapToItem(card, 0, 0).y;
+        const scroll = page.pageFlickable.contentY;
+
+        card.toggleRequested();
+        verify(card.expanded && strip.visible && strip.enabled);
+        wait(Theme.pageTransitionDuration * 2);
+        compare(testCase.findByName(card, "programEditWeekStrip"), strip);
+        compare(strip.mapToItem(card, 0, 0).y, y);
+        compare(page.pageFlickable.contentY, scroll);
+
+        card.toggleRequested();
+        tryCompare(card, "expanded", false);
+        verify(strip.visible && strip.enabled);
+        compare(strip.mapToItem(card, 0, 0).y, y);
     }
     function test_failedCreationRevealsRequiredCard() {
         programEditStub.createResult = false;
@@ -231,6 +281,7 @@ TestCase {
         programEditStub.isDraft = true;
         page.create();
         compare(programEditStub.lastActivate, true);
+        compare(createdSpy.signalArguments[0][1], false);
         programEditStub.isDraft = false;
     }
     // Отказ сохранения не должен выглядеть как успех: экран остаётся на месте,

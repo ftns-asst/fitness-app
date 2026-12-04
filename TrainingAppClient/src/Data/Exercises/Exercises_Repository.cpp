@@ -33,8 +33,6 @@ AExercises_Repository::AExercises_Repository(AsHttp_Client *in_http_client, AsAu
 	connect(Exercises_Api_Instance, &AExercises_Api::createFinished, this, &AExercises_Repository::on_Create_Finished);
 	connect(Exercises_Api_Instance, &AExercises_Api::updateFinished, this, &AExercises_Repository::on_Update_Finished);
 	connect(Exercises_Api_Instance, &AExercises_Api::deleteFinished, this, &AExercises_Repository::on_Delete_Finished);
-	connect(Exercises_Api_Instance, &AExercises_Api::listFinished, this,
-	        &AExercises_Repository::on_Public_List_Finished);
 	connect(Exercises_Api_Instance, &AExercises_Api::oneFinished, this, &AExercises_Repository::on_One_Finished);
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -445,11 +443,14 @@ bool AExercises_Repository::Load_Cached_Equipments(QStringList &out_equipments)
 	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
-int AExercises_Repository::Load_Public_List()
+int AExercises_Repository::Load_One(const QString &in_id, const QString &in_catalog_name)
 {
 	Error_State.Clear_Last_Error();
 
-	int request_id = Exercises_Api_Instance->Get_List("public", QStringList(), QStringList(), QString(), 1000, 0);
+	const bool public_lookup = !Has_Session() && !in_id.trimmed().isEmpty() && !in_catalog_name.trimmed().isEmpty();
+	const int request_id = public_lookup
+	                           ? Exercises_Api_Instance->Get_List("all", {}, {}, in_catalog_name.trimmed(), 40, 0)
+	                           : Exercises_Api_Instance->Get_One(in_id);
 
 	if (request_id == 0)
 	{
@@ -459,27 +460,7 @@ int AExercises_Repository::Load_Public_List()
 
 	SPending_Call pending;
 
-	pending.Kind = EPending_Kind::Public_List;
-	Pending_Calls.insert(request_id, pending);
-
-	return request_id;
-}
-//-------------------------------------------------------------------------------------------------------------
-int AExercises_Repository::Load_One(const QString &in_id)
-{
-	Error_State.Clear_Last_Error();
-
-	int request_id = Exercises_Api_Instance->Get_One(in_id);
-
-	if (request_id == 0)
-	{
-		Error_State.Set_Last_Error(Exercises_Api_Instance->Last_Error());
-		return 0;
-	}
-
-	SPending_Call pending;
-
-	pending.Kind = EPending_Kind::One;
+	pending.Kind = public_lookup ? EPending_Kind::One_From_List : EPending_Kind::One;
 	pending.Exercise_Id = in_id.trimmed();
 	Pending_Calls.insert(request_id, pending);
 
@@ -866,8 +847,23 @@ _error_exit:
 void AExercises_Repository::on_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items,
                                              const AApi_Error &in_error)
 {
-	// Сигнал общий с on_Public_List_Finished: чужой род — не наш запрос,
-	// и Pending-запись трогать нельзя (её take() сделает соседний слот).
+	auto pending = Pending_Calls.find(in_request_id);
+	if (pending != Pending_Calls.end() && pending->Kind == EPending_Kind::One_From_List)
+	{
+		const QString exercise_id = pending->Exercise_Id;
+		pending->Kind = EPending_Kind::One;
+		if (!in_error.Is_Error())
+			for (const SExercises_Item &item : in_items)
+				if (item.ID == exercise_id)
+				{
+					on_One_Finished(in_request_id, item, in_error);
+					return;
+				}
+		on_One_Finished(in_request_id, SExercises_Item(),
+		                in_error.Is_Error() ? in_error
+		                                    : AApi_Error("not_found", "Exercise is not in the catalog", 404, 0));
+		return;
+	}
 	if (!Pending_Calls.contains(in_request_id) || Pending_Calls.value(in_request_id).Kind != EPending_Kind::List)
 		return;
 
@@ -1008,38 +1004,9 @@ void AExercises_Repository::on_Delete_Finished(int in_request_id, const AApi_Err
 	emit deleteFinished(in_request_id, in_error);
 }
 //-------------------------------------------------------------------------------------------------------------
-void AExercises_Repository::on_Public_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items,
-                                                    const AApi_Error &in_error)
-{
-	// Один сигнал listFinished обслуживает два потребителя: каталог (EPending_Kind::List)
-	// и is_public-проверку редактора (EPending_Kind::Public_List). Чужой род — пропуск.
-	if (!Pending_Calls.contains(in_request_id) || Pending_Calls.value(in_request_id).Kind != EPending_Kind::Public_List)
-		return;
-
-	Pending_Calls.take(in_request_id);
-
-	bool from_cache = false;
-	AApi_Error error = in_error;
-
-	if (Is_Transport_Error(in_error))
-	{
-		from_cache = true;
-		error = AApi_Error();
-	}
-	else if (!in_error.Is_Error())
-	{
-		if (Persist_List(in_items))
-			from_cache = false;
-	}
-
-	emit publicListFinished(in_request_id, in_items, from_cache, error);
-}
-//-------------------------------------------------------------------------------------------------------------
 void AExercises_Repository::on_One_Finished(int in_request_id, const SExercises_Item &in_item,
                                             const AApi_Error &in_error)
 {
-	// Чужой род — не наш запрос: список слушает те же api-сигналы, но Kind
-	// Pending_Calls различает потребителей (тот же приём, что у EPending_Kind::Public_List).
 	if (!Pending_Calls.contains(in_request_id) || Pending_Calls.value(in_request_id).Kind != EPending_Kind::One)
 		return;
 

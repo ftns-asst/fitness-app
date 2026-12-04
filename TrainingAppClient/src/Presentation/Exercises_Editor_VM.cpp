@@ -1,6 +1,7 @@
 ﻿#include "Presentation/Exercises_Editor_VM.h"
 
 #include <QLoggingCategory>
+#include <QNetworkReply>
 
 Q_LOGGING_CATEGORY(EXERCISES_Editor_Log, "trainingapp.exercises.editor")
 
@@ -16,8 +17,6 @@ Avm_Exercises_Editor::Avm_Exercises_Editor(AExercises_Repository *in_repository,
 		        &Avm_Exercises_Editor::on_Update_Finished);
 		connect(Repository_Instance, &AExercises_Repository::deleteFinished, this,
 		        &Avm_Exercises_Editor::on_Delete_Finished);
-		connect(Repository_Instance, &AExercises_Repository::publicListFinished, this,
-		        &Avm_Exercises_Editor::on_Public_List_Finished);
 	}
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -130,6 +129,11 @@ void Avm_Exercises_Editor::reset()
 	Selected_Equipment_List.clear();
 	Editing_Id.clear();
 	Is_Public_Flag = false;
+	Existing_Public_Flag = false;
+	Busy_Flag = false;
+	Create_Request_Id = 0;
+	Update_Request_Id = 0;
+	Delete_Request_Id = 0;
 	Error_Key_Text = QString("");
 	emit fieldsChanged();
 	emit stateChanged();
@@ -137,44 +141,27 @@ void Avm_Exercises_Editor::reset()
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Exercises_Editor::loadExisting(const QString &in_exercise_id)
 {
-	QVector<SExercises_Item> cached;
-	int i;
-
-	// Поля читаются из кэша репозитория: правка доступна офлайн.
-	if (Repository_Instance == 0 || !Repository_Instance->Load_Cached_List(cached))
-		return false;
-
-	for (i = 0; i < cached.size(); ++i)
+	SExercises_Item item;
+	if (Repository_Instance == 0 || !Repository_Instance->Load_Cached_One(in_exercise_id, item))
 	{
-		if (cached.at(i).ID != in_exercise_id)
-			continue;
-
-		Name_Text = cached.at(i).Name;
-		Description_Text = cached.at(i).Description;
-		Selected_Groups = cached.at(i).Muscle_Groups;
-		Selected_Equipment_List = cached.at(i).Equipment;
-		Editing_Id = cached.at(i).ID;
-		Is_Public_Flag = false;
-
-		// Фото правки читается локально (схема v9): превью видно сразу.
-		if (!Repository_Instance->Photo_File(Editing_Id, Existing_Photo_File))
-			Existing_Photo_File.clear();
-
-		Photo_Removed_Flag = false;
-
-		// Состояние публикации вне ответа API: определяется списком public.
-		Public_Request_Id = Repository_Instance->Load_Public_List();
-
-		emit fieldsChanged();
-		emit photoChanged();
-		emit stateChanged();
-
-		return true;
+		Set_Error("not_found");
+		return false;
 	}
 
-	Set_Error("not_found");
-
-	return false;
+	Name_Text = item.Name;
+	Description_Text = item.Description;
+	Selected_Groups = item.Muscle_Groups;
+	Selected_Equipment_List = item.Equipment;
+	Editing_Id = item.ID;
+	Is_Public_Flag = item.Is_Public;
+	Existing_Public_Flag = item.Is_Public;
+	if (!Repository_Instance->Photo_File(Editing_Id, Existing_Photo_File))
+		Existing_Photo_File.clear();
+	Photo_Removed_Flag = false;
+	emit fieldsChanged();
+	emit photoChanged();
+	emit stateChanged();
+	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Exercises_Editor::toggleMuscleGroup(const QString &in_group)
@@ -228,13 +215,16 @@ void Avm_Exercises_Editor::Set_Error(const QString &in_key)
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Exercises_Editor::submit()
 {
+	if (Busy_Flag)
+		return false;
+
 	QString unknown_key;
 
 	Error_Key_Text.clear();
 
 	// Локальная валидация до отправки: пустое имя и значения вне справочников
 	// не доходят до сервера (docs/08, §4 U5).
-	if (Name_Text.trimmed().isEmpty())
+	if (Name_Text.trimmed().isEmpty() || Name_Text.trimmed().size() > 255)
 	{
 		Set_Error("invalid_name");
 		return false;
@@ -264,7 +254,12 @@ bool Avm_Exercises_Editor::submit()
 	// (кэш + зеркало FK), иначе форма отвечала «нужен вход» и создать его
 	// было невозможно.
 	if (!Repository_Instance->Has_Session())
-		return Save_Locally();
+	{
+		if (!Is_Public_Flag && !Existing_Public_Flag)
+			return Save_Locally();
+		Set_Error("auth_required");
+		return false;
+	}
 
 	Busy_Flag = true;
 	emit stateChanged();
@@ -313,7 +308,7 @@ bool Avm_Exercises_Editor::Save_Locally()
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Exercises_Editor::remove()
 {
-	if (!Is_Selected())
+	if (Busy_Flag || !Is_Selected())
 		return false;
 
 	if (Repository_Instance != 0 && !Repository_Instance->Has_Session())
@@ -392,26 +387,7 @@ void Avm_Exercises_Editor::on_Create_Finished(int in_request_id, const SExercise
 		return;
 
 	Create_Request_Id = 0;
-	Busy_Flag = false;
-
-	if (in_error.Is_Error())
-	{
-		// Нет сети — не отказ: упражнение сохраняется локально.
-		if (in_error.HTTP_Status_Code() == 0)
-		{
-			Save_Locally();
-			return;
-		}
-
-		// Форма сохраняет поля при отказе: пользователь правит и шлёт снова.
-		Set_Error(in_error.Key());
-		return;
-	}
-
-	Editing_Id = in_item.ID;
-	Commit_Photo_For(in_item.ID);
-	emit saved(in_item.ID);
-	emit stateChanged();
+	Handle_Save_Result(in_item, in_error, true);
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Exercises_Editor::on_Update_Finished(int in_request_id, const SExercises_Item &in_item,
@@ -421,21 +397,39 @@ void Avm_Exercises_Editor::on_Update_Finished(int in_request_id, const SExercise
 		return;
 
 	Update_Request_Id = 0;
+	Handle_Save_Result(in_item, in_error, false);
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Exercises_Editor::Handle_Save_Result(const SExercises_Item &in_item, const AApi_Error &in_error,
+                                              bool in_creating)
+{
 	Busy_Flag = false;
 
 	if (in_error.Is_Error())
 	{
-		if (in_error.HTTP_Status_Code() == 0)
+		const int status = in_error.HTTP_Status_Code();
+		if (status == 0 && !Is_Public_Flag && !Existing_Public_Flag)
 		{
 			Save_Locally();
 			return;
 		}
-
-		Set_Error(in_error.Key());
+		const int network_error = in_error.Network_Error_Code();
+		const bool never_sent =
+		    network_error == QNetworkReply::ConnectionRefusedError || network_error == QNetworkReply::HostNotFoundError;
+		const bool uncertain = (status == 0 && !never_sent) || status == 408 || status >= 500;
+		Set_Error(in_creating && Is_Public_Flag && uncertain ? QString("exercise_public_unconfirmed") : in_error.Key());
 		return;
 	}
 
+	Editing_Id = in_item.ID;
+	Existing_Public_Flag = in_item.Is_Public;
 	Commit_Photo_For(Editing_Id);
+	if (in_item.Is_Public != Is_Public_Flag)
+	{
+		Set_Error("exercise_visibility_not_confirmed");
+		return;
+	}
+	emit fieldsChanged();
 	emit saved(in_item.ID);
 	emit stateChanged();
 }
@@ -469,33 +463,6 @@ void Avm_Exercises_Editor::on_Delete_Finished(int in_request_id, const AApi_Erro
 	reset();
 	emit deleted();
 	emit saved(closed_id);
-}
-//-------------------------------------------------------------------------------------------------------------
-void Avm_Exercises_Editor::on_Public_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items,
-                                                   bool in_from_cache, const AApi_Error &in_error)
-{
-	Q_UNUSED(in_from_cache);
-
-	if (in_request_id != Public_Request_Id || !Is_Selected())
-		return;
-
-	Public_Request_Id = 0;
-
-	if (in_error.Is_Error())
-		return;
-
-	// Вхождение в публичный набор — единственный признак is_public
-	// (в объекте упражнения поля нет, docs/03, §3.9).
-	for (int i = 0; i < in_items.size(); ++i)
-	{
-		if (in_items.at(i).ID == Editing_Id)
-		{
-			Is_Public_Flag = true;
-			emit fieldsChanged();
-
-			return;
-		}
-	}
 }
 //-------------------------------------------------------------------------------------------------------------
 // Выбор фото: копия в app data под временным именем — id упражнения при

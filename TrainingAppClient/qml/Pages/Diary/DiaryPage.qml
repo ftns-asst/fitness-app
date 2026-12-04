@@ -12,7 +12,7 @@ PageScaffold {
     // Шапка по макету 13: подпись — выбранная дата («пн, 2 ноября»). Название
     // программы стоит строкой над карточками: дата меняется от тапа к тапу, а
     // программа — нет, и в подписи шапки она мигала бы вместе с днями.
-    caption: page.selectedDayCaption()
+    caption: page.diarySection === 0 ? page.selectedDayCaption() : page.scopeText()
     title: qsTr("Дневник")
 
     property var viewModel: typeof DiaryVM !== "undefined" ? DiaryVM : null
@@ -31,11 +31,6 @@ PageScaffold {
     readonly property int numberPopupMaxWidth: 420
     property string activeDate: ""
     property int weekStart: 0
-    // Прокрутка полосы недель программная: `positionViewAtIndex` вызывается до
-    // того, как ListView посчитает contentWidth (модель-число меняется вместе с
-    // загрузкой), и остаётся без эффекта — полоса показывала первую неделю, пока
-    // выбранная дата была в последней. Смещение считается из ширины плитки и
-    // применяется после раскладки.
     property bool stripAligned: false
     onWeekStartChanged: {
         if (!daysStrip.moving && !page.stripAligned)
@@ -43,10 +38,15 @@ PageScaffold {
     }
     property int revision: 0
     property bool summariesExpanded: false
+    property int diarySection: 0
+    property int historyLimit: 8
+    property string expandedSessionId: ""
+    property var expandedSessionExercises: null
     property var noteDrafts: ({})
     property bool jumpInvalid: false
     property bool dateJumpExpanded: false
     readonly property int dayCount: hasModel ? viewModel.days.count : 0
+    readonly property int sessionCount: hasModel && viewModel.sessions ? viewModel.sessions.count : 0
     readonly property int visibleDayCount: Math.max(0, Math.min(7, dayCount - weekStart))
     // Ширина плитки недели — целое число. Дробная ширина (было `(width - 12) / 7`)
     // накапливала доли пикселя между делегатами, и последняя плитка вылезала за
@@ -79,12 +79,24 @@ PageScaffold {
             "diary.invalid_value": qsTr("Введите неотрицательное число"),
             "diary.invalid_weight": qsTr("Введите вес больше нуля"),
             "diary.rule_not_applicable": qsTr("Это правило не применяется к выбранному дню"),
+            "diary.save_failed": qsTr("Не удалось сохранить запись. Повторите попытку."),
             "diary.forbidden": qsTr("Эта программа недоступна"),
             "diary.invalid_date": qsTr("Выберите день программы"),
             "diary.invalid_term": qsTr("Проверьте даты программы"),
             "diary.user_required": qsTr("Не удалось определить пользователя")
         })
     signal backRequested
+    signal exerciseRequested(string exerciseId, string name)
+
+    function toggleHistorySession(sessionId) {
+        if (page.expandedSessionId === sessionId) {
+            page.expandedSessionId = "";
+            page.expandedSessionExercises = null;
+            return;
+        }
+        page.expandedSessionExercises = page.viewModel.historyExercises(sessionId);
+        page.expandedSessionId = sessionId;
+    }
 
     function errorText(key) {
         if (!key)
@@ -160,10 +172,8 @@ PageScaffold {
             return false;
         numberPopup.close();
         page.activeDate = date;
-        if (reveal) {
-            page.weekStart = Math.floor(index / 7) * 7;
-            Qt.callLater(page.alignStrip);
-        }
+        if (reveal)
+            page.revealActiveDate();
         page.jumpInvalid = false;
         dayCard.syncNote();
         return true;
@@ -248,6 +258,30 @@ PageScaffold {
     function averageText(day) {
         return day && page.displayValue(day.average7) !== "—" ? qsTr("Среднее за 7 дней · %1 кг").arg(page.numberText(day.average7)) : "";
     }
+    function hasDayEntries(day) {
+        if (!day || !day.editable)
+            return false;
+        if (page.hasWeight(day) || day.workoutDone || (day.note && day.note.trim().length > 0))
+            return true;
+        const values = day.values;
+        if (!values)
+            return false;
+        const count = values.count !== undefined ? values.count : values.length;
+        for (let i = 0; i < count; ++i) {
+            const row = typeof values.get === "function" ? values.get(i) : values[i];
+            if (row && (row.verdict === "done" || row.verdict === "failed" || page.displayValue(row.value) !== "—"))
+                return true;
+        }
+        return false;
+    }
+
+    function showDiarySection(index) {
+        if (index === page.diarySection)
+            return;
+        page.diarySection = index;
+        page.pageFlickable.cancelFlick();
+        page.pageFlickable.contentY = page.pageFlickable.originY - page.pageFlickable.topMargin;
+    }
     // Подпись обхватов: последний замер, в котором они есть. Дата относится
     // именно к обхватам — вес пишется чаще, и «измерены сегодня» для обхватов
     // было бы неправдой.
@@ -273,14 +307,14 @@ PageScaffold {
         const current = page.hasModel ? page.viewModel.selectedMeasurement : null;
         return current !== null && current !== undefined && Object.keys(current).length > 0 ? qsTr("Изменить замеры") : qsTr("Добавить замеры");
     }
-    // Строка истории: «Завершена · 55 мин · 12,4 т». Тоннаж — в тоннах, как в
-    // макете: 12400 кг читаются хуже, чем 12,4 т.
-    function sessionMeta(session) {
+    function sessionMeta(session, forHistory = false) {
         if (!session || session.title === undefined)
             return "";
-        const parts = [page.sessionStateText(session.workoutState)];
+        const parts = forHistory ? [] : [page.sessionStateText(session.workoutState)];
         if (Number(session.minutes) > 0)
             parts.push(qsTr("%1 мин").arg(session.minutes));
+        if (forHistory && Number(session.setCount) > 0)
+            parts.push(qsTr("%1 подх.").arg(session.setCount));
         if (Number(session.tonnage) > 0)
             parts.push(qsTr("%1 т").arg(page.numberText(Number(session.tonnage) / 1000)));
         return parts.join(" · ");
@@ -342,10 +376,10 @@ PageScaffold {
         const session = page.hasModel ? page.viewModel.selectedSession : null;
         return page.sessionMeta(session);
     }
-    // «28 окт.» — дата строки истории: год не нужен, окно дневника — месяцы.
-    function shortDay(isoDate) {
+    function historyDate(isoDate) {
         const value = Date.fromLocaleString(Qt.locale("en_US"), isoDate, "yyyy-MM-dd");
-        return isNaN(value.getTime()) ? isoDate : value.toLocaleDateString(Qt.locale("ru_RU"), "d MMM");
+        const format = value.getFullYear() === new Date().getFullYear() ? "d MMMM" : "d MMMM yyyy";
+        return isNaN(value.getTime()) ? isoDate : value.toLocaleDateString(Qt.locale("ru_RU"), format);
     }
     // Форма замеров: вес и обхваты одной карточкой (док 13, §2 — «где сохранять
     // замеры» имеет один ответ). Значения выбранной даты подставляются в поля,
@@ -415,11 +449,20 @@ PageScaffold {
         }
         measurementPopup.close();
     }
+    function revealActiveDate() {
+        const index = page.indexForDate(page.activeDate);
+        if (index < 0)
+            return;
+        daysStrip.cancelFlick();
+        page.weekStart = Math.floor(index / 7) * 7;
+        Qt.callLater(page.alignStrip);
+    }
     function alignStrip() {
-        if (daysStrip.moving)
+        if (daysStrip.moving || page.dayCount === 0)
             return;
         page.stripAligned = true;
-        daysStrip.contentX = Math.max(0, page.weekStart * (page.stripTileWidth + daysStrip.spacing));
+        daysStrip.forceLayout();
+        daysStrip.positionViewAtIndex(page.weekStart, ListView.Beginning);
         Qt.callLater(function () {
             page.stripAligned = false;
         });
@@ -451,15 +494,20 @@ PageScaffold {
     }
     Component.onCompleted: page.reload()
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
             page.reload();
+            Qt.callLater(page.revealActiveDate);
+        }
     }
     // Смена программы приходит из обзора программы: дневник уже создан как
     // вкладка, и onVisibleChanged не сработает, если он и так открыт.
     onProgramIdChanged: {
-        if (page.visible)
+        if (page.visible) {
             page.reload();
+            Qt.callLater(page.revealActiveDate);
+        }
     }
+    onHasProgramChanged: Qt.callLater(page.revealActiveDate)
     onDayCountChanged: Qt.callLater(page.refresh)
     Connections {
         target: page.viewModel
@@ -496,550 +544,287 @@ PageScaffold {
             visible: page.showBackBar
             onClicked: page.backRequested()
         }
-        // Подзаголовок и область — как `large-sub` в макете 13: экран сразу
-        // говорит, что здесь живёт, и чьи это правила.
-        RowLayout {
+        SegmentedControl {
+            objectName: "diarySections"
+            items: [qsTr("День"), qsTr("История")]
+            currentIndex: page.diarySection
             width: parent.width
+            onSelected: index => page.showDiarySection(index)
+        }
+        Column {
+            id: dailyContent
+            objectName: "diaryDailyContent"
+            width: parent.width
+            spacing: Spacing.itemGap
+            visible: page.diarySection === 0
+
+            // Подзаголовок и область — как `large-sub` в макете 13: экран сразу
+            // говорит, что здесь живёт, и чьи это правила.
+            RowLayout {
+                width: parent.width
+                Label {
+                    objectName: "diaryScope"
+                    Layout.fillWidth: true
+                    text: page.hasModel ? page.scopeText() : ""
+                    font: Typography.caption
+                    color: Theme.textSecondary
+                    wrapMode: Text.WordWrap
+                }
+                AppButton {
+                    objectName: "diaryTodayButton"
+                    readonly property bool hasToday: {
+                        page.revision;
+                        return page.indexForDate(Qt.formatDate(new Date(), Qt.ISODate)) >= 0;
+                    }
+                    text: hasToday ? qsTr("Сегодня") : qsTr("Последняя дата")
+                    variant: AppButton.Ghost
+                    onClicked: {
+                        if (hasToday) {
+                            page.selectDate(Qt.formatDate(new Date(), Qt.ISODate));
+                            return;
+                        }
+                        for (let i = page.dayCount - 1; i >= 0; --i) {
+                            if (page.dayAt(i).editable) {
+                                page.selectDate(page.dayAt(i).date);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            DateField {
+                id: datePicker
+                width: parent.width
+                objectName: "diaryDateJump"
+                visible: page.dayCount > 0 && page.dateJumpExpanded
+                pickerOnly: true
+                label: qsTr("Перейти к дате")
+                value: page.activeDate
+                minimumDate: page.dayCount > 0 ? page.dayAt(0).date : ""
+                maximumDate: page.dayCount > 0 ? page.dayAt(page.dayCount - 1).date : ""
+                onEdited: function (isoDate) {
+                    if (page.selectDate(isoDate)) {
+                        closePicker();
+                        page.dateJumpExpanded = false;
+                    }
+                }
+                onExpandedChanged: {
+                    if (!expanded)
+                        page.dateJumpExpanded = false;
+                }
+            }
             Label {
-                objectName: "diaryScope"
-                Layout.fillWidth: true
-                text: page.hasModel ? page.scopeText() : ""
+                width: parent.width
+                visible: page.jumpInvalid
+                text: qsTr("Выберите дату в пределах программы.")
                 font: Typography.caption
+                color: Theme.negative
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                width: parent.width
+                visible: page.dayCount > 0
+                spacing: Spacing.itemGap
+                AppButton {
+                    objectName: "diaryPreviousWeek"
+                    Layout.preferredWidth: Theme.touchMin
+                    implicitWidth: Theme.touchMin
+                    text: "‹"
+                    Accessible.name: qsTr("Предыдущая неделя")
+                    variant: AppButton.Ghost
+                    enabled: page.weekStart > 0
+                    onClicked: page.weekStart = Math.max(0, page.weekStart - 7)
+                }
+                AppButton {
+                    id: periodButton
+                    objectName: "diaryDateJumpToggle"
+                    readonly property string periodStart: page.activeDate
+                    readonly property string monthName: periodStart.length === 10 ? Qt.locale("ru_RU").standaloneMonthName(Number(periodStart.slice(5, 7)) - 1) : ""
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    labelFont: Typography.captionStrong
+                    text: monthName.length > 0 ? monthName.charAt(0).toUpperCase() + monthName.slice(1) + " " + periodStart.slice(0, 4) : qsTr("Выбрать дату")
+                    variant: AppButton.Ghost
+                    Accessible.name: qsTr("Открыть календарь")
+                    contentItem: Item {
+                        implicitWidth: periodLabel.implicitWidth
+                        implicitHeight: periodLabel.implicitHeight
+                        Row {
+                            id: periodLabel
+                            anchors.centerIn: parent
+                            spacing: Spacing.itemGap
+                            AppIcon {
+                                name: "today"
+                                iconColor: Theme.textSecondary
+                                width: 18
+                                height: 18
+                            }
+                            Label {
+                                text: periodButton.text
+                                font: periodButton.labelFont
+                                color: Theme.textPrimary
+                            }
+                        }
+                    }
+                    onClicked: {
+                        page.dateJumpExpanded = true;
+                        datePicker.openPicker();
+                    }
+                }
+                AppButton {
+                    objectName: "diaryNextWeek"
+                    Layout.preferredWidth: Theme.touchMin
+                    implicitWidth: Theme.touchMin
+                    text: "›"
+                    Accessible.name: qsTr("Следующая неделя")
+                    variant: AppButton.Ghost
+                    enabled: page.weekStart + 7 < page.dayCount
+                    onClicked: page.weekStart += 7
+                }
+            }
+            ListView {
+                id: daysStrip
+                objectName: "diaryDaysStrip"
+                width: parent.width
+                height: 46
+                clip: true
+                orientation: ListView.Horizontal
+                boundsBehavior: Flickable.StopAtBounds
+                cacheBuffer: 0
+                spacing: 2
+                model: page.dayCount
+                onContentXChanged: {
+                    // Пока смещение ставит страница (alignStrip), делим его обратно на
+                    // недели нельзя: иначе weekStart перезапишется половинным сдвигом и
+                    // полоса уедет на чужую неделю.
+                    if (!moving || page.stripAligned)
+                        return;
+                    page.weekStart = Math.max(0, Math.floor(contentX / ((width + spacing) / 7) / 7) * 7);
+                }
+                delegate: DayTile {
+                    required property int index
+                    readonly property var day: {
+                        page.revision;
+                        return page.dayAt(index);
+                    }
+                    readonly property bool hasEntries: page.hasDayEntries(day)
+                    width: page.stripTileWidth
+                    objectName: "diaryDate_" + (day ? day.date : "")
+                    // «пн» сверху и число под ним — как чипы недели в макете 13.
+                    // Раньше в плитке стояло только число, и дни недели приходилось
+                    // считать в уме.
+                    weekdayName: day ? page.shortWeekday(day.date) : ""
+                    showCount: true
+                    countText: day ? page.dayOfMonth(day.date) : ""
+                    tileKind: "rest"
+                    isActive: day !== null && day.date === page.activeDate
+                    Accessible.name: day ? page.dateTitle(day.date) : ""
+                    Accessible.description: hasEntries ? qsTr("Есть записи") : ""
+                    Accessible.selected: isActive
+                    Accessible.role: Accessible.Button
+                    Accessible.onPressAction: clicked()
+                    activeFocusOnTab: true
+                    Keys.onSpacePressed: clicked()
+                    Keys.onReturnPressed: clicked()
+                    enabled: day !== null
+                    onClicked: page.selectDate(day.date, false)
+
+                    Rectangle {
+                        objectName: "diaryDateEntryMarker"
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: 5
+                        width: 5
+                        height: width
+                        radius: width / 2
+                        color: parent.isActive ? Theme.accentForeground : Theme.accent
+                        visible: parent.hasEntries
+                    }
+                }
+            }
+            Label {
+                width: parent.width
+                objectName: "diaryError"
+                visible: page.hasModel && page.viewModel.errorKey.length > 0
+                text: page.hasModel ? page.errorText(page.viewModel.errorKey) : ""
+                font: Typography.body
+                color: Theme.negative
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                width: parent.width
+                visible: !page.selectedDay
+                text: page.dayCount === 0 ? qsTr("Пока нет дней программы. Создайте или выберите программу.") : qsTr("Программа ещё не началась. Записи станут доступны в день старта.")
+                font: Typography.body
                 color: Theme.textSecondary
                 wrapMode: Text.WordWrap
             }
-            AppButton {
-                objectName: "diaryTodayButton"
-                readonly property bool hasToday: {
-                    page.revision;
-                    return page.indexForDate(Qt.formatDate(new Date(), Qt.ISODate)) >= 0;
-                }
-                text: hasToday ? qsTr("Сегодня") : qsTr("Последняя дата")
-                variant: AppButton.Ghost
-                onClicked: {
-                    if (hasToday) {
-                        page.selectDate(Qt.formatDate(new Date(), Qt.ISODate));
+            // Название дня программы под неделей: чипы несут даты, а что за день внутри —
+            // говорит эта строка, чтобы до прокрутки было понятно, куда попал тап.
+            Label {
+                objectName: "diaryDayTitle"
+                width: parent.width
+                visible: page.selectedDay !== null && page.selectedDay.dayTitle.length > 0
+                text: page.selectedDay !== null ? page.selectedDay.dayTitle : ""
+                font: Typography.sectionTitle
+                color: Theme.textPrimary
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                objectName: "diaryReadOnlyPreview"
+                width: parent.width
+                visible: page.selectedDay !== null && !page.selectedDay.editable
+                text: qsTr("Будущий день · только просмотр")
+                font: Typography.caption
+                color: Theme.textMuted
+                wrapMode: Text.WordWrap
+            }
+            // День собран из блоков макета 13 (вес, правила, заметка) и держит одну
+            // подпись-обёртку: так видно, что содержимое относится к одной дате.
+            Column {
+                id: dayCard
+
+                readonly property var day: page.selectedDay
+                readonly property string dayDate: page.activeDate
+                readonly property bool canEdit: day !== null && day.editable
+                property bool editingNote: false
+                property string noteDate: ""
+                property bool noteSaveFailed: false
+                property string savedNote: ""
+                objectName: "diaryDay_" + page.activeDate
+                spacing: Spacing.listGap
+                visible: page.selectedDay !== null
+                width: parent.width
+
+                function syncNote() {
+                    if (!day)
                         return;
-                    }
-                    for (let i = page.dayCount - 1; i >= 0; --i) {
-                        if (page.dayAt(i).editable) {
-                            page.selectDate(page.dayAt(i).date);
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-        DateField {
-            id: datePicker
-            width: parent.width
-            objectName: "diaryDateJump"
-            visible: page.dayCount > 0 && page.dateJumpExpanded
-            pickerOnly: true
-            label: qsTr("Перейти к дате")
-            value: page.activeDate
-            minimumDate: page.dayCount > 0 ? page.dayAt(0).date : ""
-            maximumDate: page.dayCount > 0 ? page.dayAt(page.dayCount - 1).date : ""
-            onEdited: function (isoDate) {
-                if (page.selectDate(isoDate)) {
-                    closePicker();
-                    page.dateJumpExpanded = false;
-                }
-            }
-            onExpandedChanged: {
-                if (!expanded)
-                    page.dateJumpExpanded = false;
-            }
-        }
-        Label {
-            width: parent.width
-            visible: page.jumpInvalid
-            text: qsTr("Выберите дату в пределах программы.")
-            font: Typography.caption
-            color: Theme.negative
-            wrapMode: Text.WordWrap
-        }
-        RowLayout {
-            width: parent.width
-            visible: page.dayCount > 0
-            spacing: Spacing.itemGap
-            AppButton {
-                objectName: "diaryPreviousWeek"
-                Layout.preferredWidth: Theme.touchMin
-                implicitWidth: Theme.touchMin
-                text: "‹"
-                Accessible.name: qsTr("Предыдущая неделя")
-                variant: AppButton.Ghost
-                enabled: page.weekStart > 0
-                onClicked: page.weekStart = Math.max(0, page.weekStart - 7)
-            }
-            AppButton {
-                id: periodButton
-                objectName: "diaryDateJumpToggle"
-                readonly property string periodStart: page.activeDate
-                readonly property string monthName: periodStart.length === 10 ? Qt.locale("ru_RU").standaloneMonthName(Number(periodStart.slice(5, 7)) - 1) : ""
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                labelFont: Typography.captionStrong
-                text: monthName.length > 0 ? monthName.charAt(0).toUpperCase() + monthName.slice(1) + " " + periodStart.slice(0, 4) : qsTr("Выбрать дату")
-                variant: AppButton.Ghost
-                Accessible.name: qsTr("Открыть календарь")
-                contentItem: Item {
-                    implicitWidth: periodLabel.implicitWidth
-                    implicitHeight: periodLabel.implicitHeight
-                    Row {
-                        id: periodLabel
-                        anchors.centerIn: parent
-                        spacing: Spacing.itemGap
-                        AppIcon {
-                            name: "today"
-                            iconColor: Theme.textSecondary
-                            width: 18
-                            height: 18
-                        }
-                        Label {
-                            text: periodButton.text
-                            font: periodButton.labelFont
-                            color: Theme.textPrimary
-                        }
+                    const changedDate = noteDate !== dayDate;
+                    if (changedDate && noteDate.length > 0 && noteInput.text !== savedNote)
+                        page.noteDrafts[noteDate] = noteInput.text;
+                    if (changedDate)
+                        noteInput.text = page.noteDrafts[dayDate] !== undefined ? page.noteDrafts[dayDate] : day.note;
+                    else if (noteInput.text === savedNote)
+                        noteInput.text = day.note;
+                    savedNote = day.note;
+                    noteDate = dayDate;
+                    if (changedDate) {
+                        noteSaveFailed = false;
+                        editingNote = false;
                     }
                 }
-                onClicked: {
-                    page.dateJumpExpanded = true;
-                    datePicker.openPicker();
-                }
-            }
-            AppButton {
-                objectName: "diaryNextWeek"
-                Layout.preferredWidth: Theme.touchMin
-                implicitWidth: Theme.touchMin
-                text: "›"
-                Accessible.name: qsTr("Следующая неделя")
-                variant: AppButton.Ghost
-                enabled: page.weekStart + 7 < page.dayCount
-                onClicked: page.weekStart += 7
-            }
-        }
-        ListView {
-            id: daysStrip
-            objectName: "diaryDaysStrip"
-            width: parent.width
-            height: 46
-            clip: true
-            orientation: ListView.Horizontal
-            boundsBehavior: Flickable.StopAtBounds
-            cacheBuffer: 0
-            spacing: 2
-            model: page.dayCount
-            onContentXChanged: {
-                // Пока смещение ставит страница (alignStrip), делим его обратно на
-                // недели нельзя: иначе weekStart перезапишется половинным сдвигом и
-                // полоса уедет на чужую неделю.
-                if (!moving || page.stripAligned)
-                    return;
-                page.weekStart = Math.max(0, Math.floor(contentX / ((width + spacing) / 7) / 7) * 7);
-            }
-            delegate: DayTile {
-                required property int index
-                readonly property var day: {
-                    page.revision;
-                    return page.dayAt(index);
-                }
-                width: page.stripTileWidth
-                objectName: "diaryDate_" + (day ? day.date : "")
-                // «пн» сверху и число под ним — как чипы недели в макете 13.
-                // Раньше в плитке стояло только число, и дни недели приходилось
-                // считать в уме.
-                weekdayName: day ? page.shortWeekday(day.date) : ""
-                showCount: true
-                countText: day ? page.dayOfMonth(day.date) : ""
-                tileKind: "rest"
-                isActive: day !== null && day.date === page.activeDate
-                Accessible.name: day ? page.dateTitle(day.date) : ""
-                Accessible.role: Accessible.Button
-                Accessible.onPressAction: clicked()
-                activeFocusOnTab: true
-                Keys.onSpacePressed: clicked()
-                Keys.onReturnPressed: clicked()
-                enabled: day !== null
-                onClicked: page.selectDate(day.date, false)
-            }
-        }
-        Label {
-            width: parent.width
-            objectName: "diaryError"
-            visible: page.hasModel && page.viewModel.errorKey.length > 0
-            text: page.hasModel ? page.errorText(page.viewModel.errorKey) : ""
-            font: Typography.body
-            color: Theme.negative
-            wrapMode: Text.WordWrap
-        }
-        Label {
-            width: parent.width
-            visible: !page.selectedDay
-            text: page.dayCount === 0 ? qsTr("Пока нет дней программы. Создайте или выберите программу.") : qsTr("Программа ещё не началась. Записи станут доступны в день старта.")
-            font: Typography.body
-            color: Theme.textSecondary
-            wrapMode: Text.WordWrap
-        }
-        // Название дня программы под неделей: чипы несут даты, а что за день внутри —
-        // говорит эта строка, чтобы до прокрутки было понятно, куда попал тап.
-        Label {
-            objectName: "diaryDayTitle"
-            width: parent.width
-            visible: page.selectedDay !== null && page.selectedDay.dayTitle.length > 0
-            text: page.selectedDay !== null ? page.selectedDay.dayTitle : ""
-            font: Typography.sectionTitle
-            color: Theme.textPrimary
-            wrapMode: Text.WordWrap
-        }
-        Label {
-            objectName: "diaryReadOnlyPreview"
-            width: parent.width
-            visible: page.selectedDay !== null && !page.selectedDay.editable
-            text: qsTr("Будущий день · только просмотр")
-            font: Typography.caption
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
-        }
-        // День собран из блоков макета 13 (вес, правила, заметка) и держит одну
-        // подпись-обёртку: так видно, что содержимое относится к одной дате.
-        Column {
-            id: dayCard
-
-            readonly property var day: page.selectedDay
-            readonly property string dayDate: page.activeDate
-            readonly property bool canEdit: day !== null && day.editable
-            property bool editingNote: false
-            property string noteDate: ""
-            property bool noteSaveFailed: false
-            property string savedNote: ""
-            objectName: "diaryDay_" + page.activeDate
-            spacing: Spacing.sectionGap
-            visible: page.selectedDay !== null
-            width: parent.width
-
-            function syncNote() {
-                if (!day)
-                    return;
-                const changedDate = noteDate !== dayDate;
-                if (changedDate && noteDate.length > 0 && noteInput.text !== savedNote)
-                    page.noteDrafts[noteDate] = noteInput.text;
-                if (changedDate)
-                    noteInput.text = page.noteDrafts[dayDate] !== undefined ? page.noteDrafts[dayDate] : day.note;
-                else if (noteInput.text === savedNote)
-                    noteInput.text = day.note;
-                savedNote = day.note;
-                noteDate = dayDate;
-                if (changedDate) {
-                    noteSaveFailed = false;
-                    editingNote = false;
-                }
-            }
-            // — Вес и обхваты: единственная точка записи замеров —
-            // Раньше вес вводился на «Сегодня», а дневник правил его же: два места
-            // одного факта. Теперь форма одна и живёт здесь (док 13, §2).
-            AppCard {
-                id: weightCard
-
-                objectName: "diaryWeightCard"
-                spacing: Spacing.listGap
-                width: parent.width
-
-                RowLayout {
-                    objectName: "diaryWeightSummary"
-                    spacing: Spacing.itemGap
-                    width: parent.width
-
-                    Column {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 2
-
-                        Label {
-                            width: parent.width
-                            text: qsTr("Вес")
-                            font: Typography.overline
-                            color: Theme.textSecondary
-                        }
-                        RowLayout {
-                            spacing: Spacing.listGap
-                            width: parent.width
-
-                            Label {
-                                objectName: "diaryWeightMetric"
-                                text: dayCard.day !== null ? page.weightText(dayCard.day) : "—"
-                                font: Typography.metric
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 16
-                                color: Theme.textPrimary
-                            }
-                            Label {
-                                Layout.alignment: Qt.AlignBottom
-                                Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                objectName: "diaryWeightDelta"
-                                text: page.deltaText(dayCard.day)
-                                font: Typography.captionStrong
-                                color: page.deltaColor(dayCard.day)
-                                visible: text.length > 0
-                            }
-                        }
-                        Label {
-                            objectName: "diaryWeightAverage"
-                            width: parent.width
-                            text: page.averageText(dayCard.day)
-                            font: Typography.caption
-                            color: Theme.textMuted
-                            visible: text.length > 0
-                            wrapMode: Text.WordWrap
-                        }
-                        // Прочерк без объяснения читается как поломка: подпись
-                        // говорит, что делать, и живёт в той же карточке, что и
-                        // кнопка ввода.
-                        Label {
-                            objectName: "diaryWeightHint"
-                            width: parent.width
-                            visible: dayCard.day !== null && !page.hasWeight(dayCard.day)
-                            text: qsTr("Вес за этот день не записан")
-                            font: Typography.caption
-                            color: Theme.textMuted
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-                }
-                Label {
-                    objectName: "diaryMeasurementsSummary"
-                    width: parent.width
-                    text: page.measurementCaption()
-                    font: Typography.caption
-                    color: Theme.textSecondary
-                    wrapMode: Text.WordWrap
-                }
-                AppButton {
-                    objectName: "diaryMeasurements_" + dayCard.dayDate
-                    width: parent.width
-                    enabled: dayCard.canEdit
-                    text: page.measurementActionText()
-                    variant: AppButton.Secondary
-                    onClicked: page.openMeasurements()
-                }
-            }
-            // — Правила программы: определение живёт в программе, факт — здесь —
-            // Строка на правило: название и цель слева, значение и вердикт справа.
-            // Тап открывает ввод числа за эту дату (макет 13, дневник).
-            Column {
-                objectName: "diaryRules"
-                spacing: Spacing.listGap
-                width: parent.width
-
-                RowLayout {
-                    objectName: "diaryRulesHeader"
-                    spacing: Spacing.itemGap
-                    width: parent.width
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Правила программы")
-                        font: Typography.sectionTitle
-                        color: Theme.textPrimary
-                        wrapMode: Text.WordWrap
-                    }
-                    Label {
-                        objectName: "diaryRulesCounter"
-                        text: page.ruleCountText(dayCard.day !== null ? dayCard.day.values : null)
-                        font: Typography.caption
-                        color: Theme.textMuted
-                    }
-                }
-                Repeater {
-                    id: dayValues
-                    model: dayCard.day ? dayCard.day.values : null
-                    delegate: AppButton {
-                        id: valueButton
-                        readonly property var cell: typeof modelData !== "undefined" ? modelData : model
-                        readonly property var badge: page.verdictBadge(valueButton.cell.verdict)
-                        width: parent.width
-                        implicitHeight: Math.max(Theme.touchMin, contentItem.implicitHeight + topPadding + bottomPadding)
-                        objectName: "diaryValue_" + dayCard.dayDate + "_" + cell.ruleId
-                        enabled: dayCard.canEdit && cell.editable !== false
-                        text: cell.title + ": " + page.displayValue(cell.value) + (cell.unit ? " " + page.unitLabel(cell.unit) : "") + "\n" + qsTr("Норма: %1%2").arg(cell.target).arg(cell.unit ? " " + page.unitLabel(cell.unit) : "") + " · " + page.verdictFor(cell.verdict).label
-                        variant: AppButton.Ghost
-                        contentItem: Column {
-                            // Цвет вердикта наружу: подсветка значения и тест читают
-                            // одно свойство, а не разбирают строки подписей.
-                            readonly property color color: page.verdictFor(valueButton.cell.verdict).color
-                            spacing: 2
-
-                            RowLayout {
-                                spacing: Spacing.itemGap
-                                width: parent.width
-
-                                Column {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    spacing: 2
-
-                                    Label {
-                                        width: parent.width
-                                        text: valueButton.cell.title
-                                        font: Typography.body
-                                        color: Theme.textPrimary
-                                        wrapMode: Text.WordWrap
-                                    }
-                                    Label {
-                                        width: parent.width
-                                        text: qsTr("цель %1%2").arg(valueButton.cell.target).arg(valueButton.cell.unit ? " " + page.unitLabel(valueButton.cell.unit) : "")
-                                        font: Typography.caption
-                                        color: Theme.textMuted
-                                        wrapMode: Text.WordWrap
-                                    }
-                                }
-                                Label {
-                                    Layout.maximumWidth: parent.width * 0.4
-                                    text: page.displayValue(valueButton.cell.value) + (valueButton.cell.unit ? " " + page.unitLabel(valueButton.cell.unit) : "")
-                                    font: Typography.bodyStrong
-                                    color: valueButton.badge.color
-                                    horizontalAlignment: Text.AlignRight
-                                    wrapMode: Text.WrapAnywhere
-                                }
-                                // Бейдж вердикта: «в норме / мимо / нет значения» — то же
-                                // слово, что в подписи строки, но читается с одного взгляда.
-                                Rectangle {
-                                    Layout.alignment: Qt.AlignVCenter
-                                    color: Theme.surfaceMuted
-                                    implicitHeight: 20
-                                    implicitWidth: badgeLabel.implicitWidth + Spacing.listGap
-                                    radius: Theme.radiusSm
-
-                                    Label {
-                                        id: badgeLabel
-
-                                        anchors.centerIn: parent
-                                        color: valueButton.badge.color
-                                        font: Typography.captionStrong
-                                        text: valueButton.badge.label
-                                    }
-                                }
-                            }
-                            // Разделитель вместо отступа: строки правил идут подряд, и
-                            // линия отделяет один факт от другого дешевле карточки.
-                            Rectangle {
-                                width: parent.width
-                                height: Theme.borderWidth
-                                color: Theme.borderSubtle
-                            }
-                        }
-                        onClicked: page.editNumber(dayCard.dayDate, valueButton.enabled, cell, false)
-                    }
-                }
-                Label {
-                    width: parent.width
-                    objectName: "diaryRulesEmpty"
-                    visible: dayValues.count === 0
-                    text: page.hasProgram ? qsTr("В программе пока нет ежедневных числовых правил. Добавьте нужные показатели в разделе «Правила и отметки» программы.") : qsTr("Программы пока нет: вес и заметка сохраняются как личные записи. Отмечать правила можно после выбора программы — во вкладке «Программы».")
-                    font: Typography.caption
-                    color: Theme.textMuted
-                    wrapMode: Text.WordWrap
-                }
-            }
-            // — Заметка дня: отдельная карточка, как в макете 13 —
-            AppCard {
-                objectName: "diaryNoteCard"
-                spacing: Spacing.listGap
-                width: parent.width
-
-                Label {
-                    width: parent.width
-                    text: qsTr("Заметка дня")
-                    font: Typography.overline
-                    color: Theme.textSecondary
-                }
-                Label {
-                    objectName: "diaryNotePreview"
-                    width: parent.width
-                    visible: !dayCard.editingNote
-                    text: dayCard.day && dayCard.day.note.length > 0 ? dayCard.day.note : qsTr("Заметка дня пока не добавлена")
-                    font: Typography.body
-                    color: Theme.textSecondary
-                    wrapMode: Text.WordWrap
-                }
-                AppButton {
-                    objectName: "diaryNoteEdit_" + dayCard.dayDate
-                    width: parent.width
-                    visible: !dayCard.editingNote && dayCard.canEdit
-                    text: noteInput.text !== dayCard.savedNote ? qsTr("Продолжить заметку") : dayCard.day && dayCard.day.note.length > 0 ? qsTr("Изменить заметку") : qsTr("Добавить заметку")
-                    variant: AppButton.Secondary
-                    onClicked: {
-                        dayCard.editingNote = true;
-                        noteInput.focusInput();
-                    }
-                }
-                AppTextArea {
-                    id: noteInput
-                    width: parent.width
-                    visible: dayCard.editingNote
-                    objectName: "diaryNote_" + dayCard.dayDate
-                    enabled: dayCard.canEdit
-                    placeholderText: qsTr("Заметка дня (необязательно)")
-                }
-                AppButton {
-                    objectName: "diaryNoteSave_" + dayCard.dayDate
-                    width: parent.width
-                    visible: dayCard.editingNote
-                    text: qsTr("Сохранить заметку")
-                    variant: AppButton.Primary
-                    enabled: dayCard.canEdit
-                    onClicked: {
-                        if (!page.openDay(dayCard.dayDate, dayCard.canEdit))
-                            return;
-                        dayCard.noteSaveFailed = !page.viewModel.saveNote(noteInput.text);
-                        if (!dayCard.noteSaveFailed) {
-                            dayCard.savedNote = noteInput.text;
-                            delete page.noteDrafts[dayCard.dayDate];
-                            dayCard.editingNote = false;
-                        }
-                    }
-                }
-                AppButton {
-                    objectName: "diaryNoteCollapse_" + dayCard.dayDate
-                    width: parent.width
-                    visible: dayCard.editingNote
-                    text: qsTr("Свернуть заметку")
-                    variant: AppButton.Secondary
-                    onClicked: dayCard.editingNote = false
-                }
-                Label {
-                    objectName: "diaryNoteError_" + dayCard.dayDate
-                    width: parent.width
-                    visible: dayCard.noteSaveFailed
-                    text: qsTr("Не удалось сохранить заметку. Повторите попытку.")
-                    font: Typography.caption
-                    color: Theme.negative
-                    wrapMode: Text.WordWrap
-                }
-            }
-            // — Тренировка дня: результат занятия этой даты —
-            // Источник — сессия из БД, а не отметка правила: дневник показывает
-            // факт (длительность, тоннаж), если тренировка была записана.
-            Column {
-                objectName: "diaryWorkout"
-                spacing: Spacing.listGap
-                width: parent.width
-
-                Label {
-                    width: parent.width
-                    text: qsTr("Тренировка дня")
-                    font: Typography.sectionTitle
-                    color: Theme.textPrimary
-                    wrapMode: Text.WordWrap
-                }
+                // — Вес и обхваты: единственная точка записи замеров —
+                // Раньше вес вводился на «Сегодня», а дневник правил его же: два места
+                // одного факта. Теперь форма одна и живёт здесь (док 13, §2).
                 AppCard {
+                    id: weightCard
+
+                    objectName: "diaryWeightCard"
                     spacing: Spacing.listGap
-                    visible: page.selectedSessionHasData()
                     width: parent.width
 
                     RowLayout {
+                        objectName: "diaryWeightSummary"
                         spacing: Spacing.itemGap
                         width: parent.width
 
@@ -1049,105 +834,336 @@ PageScaffold {
                             spacing: 2
 
                             Label {
-                                objectName: "diarySessionTitle"
                                 width: parent.width
-                                text: page.sessionTitle()
-                                font: Typography.bodyStrong
-                                color: Theme.textPrimary
-                                wrapMode: Text.WordWrap
-                            }
-                            Label {
-                                objectName: "diarySessionMeta"
-                                width: parent.width
-                                text: page.sessionMetaText()
-                                font: Typography.caption
+                                text: qsTr("Вес")
+                                font: Typography.overline
                                 color: Theme.textSecondary
+                            }
+                            RowLayout {
+                                spacing: Spacing.listGap
+                                width: parent.width
+
+                                Label {
+                                    objectName: "diaryWeightMetric"
+                                    text: dayCard.day !== null ? page.weightText(dayCard.day) : "—"
+                                    font: Typography.metric
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 16
+                                    color: Theme.textPrimary
+                                }
+                                Label {
+                                    Layout.alignment: Qt.AlignBottom
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    objectName: "diaryWeightDelta"
+                                    text: page.deltaText(dayCard.day)
+                                    font: Typography.captionStrong
+                                    color: page.deltaColor(dayCard.day)
+                                    visible: text.length > 0
+                                }
+                            }
+                            Label {
+                                objectName: "diaryWeightAverage"
+                                width: parent.width
+                                text: page.averageText(dayCard.day)
+                                font: Typography.caption
+                                color: Theme.textMuted
+                                visible: text.length > 0
                                 wrapMode: Text.WordWrap
                             }
-                        }
-                        Rectangle {
-                            Layout.alignment: Qt.AlignVCenter
-                            color: Theme.accentSurface
-                            implicitHeight: 20
-                            implicitWidth: sessionBadge.implicitWidth + Spacing.listGap
-                            radius: Theme.radiusSm
-
+                            // Прочерк без объяснения читается как поломка: подпись
+                            // говорит, что делать, и живёт в той же карточке, что и
+                            // кнопка ввода.
                             Label {
-                                id: sessionBadge
-
-                                anchors.centerIn: parent
-                                color: Theme.accent
-                                font: Typography.captionStrong
-                                text: qsTr("записана")
+                                objectName: "diaryWeightHint"
+                                width: parent.width
+                                visible: dayCard.day !== null && !page.hasWeight(dayCard.day)
+                                text: qsTr("Вес за этот день не записан")
+                                font: Typography.caption
+                                color: Theme.textMuted
+                                wrapMode: Text.WordWrap
                             }
                         }
                     }
+                    Label {
+                        objectName: "diaryMeasurementsSummary"
+                        width: parent.width
+                        text: page.measurementCaption()
+                        font: Typography.caption
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                    AppButton {
+                        objectName: "diaryMeasurements_" + dayCard.dayDate
+                        width: parent.width
+                        enabled: dayCard.canEdit
+                        text: page.measurementActionText()
+                        variant: AppButton.Secondary
+                        onClicked: page.openMeasurements()
+                    }
                 }
-                Label {
-                    objectName: "diaryWorkoutEmpty"
+                // — Правила программы: определение живёт в программе, факт — здесь —
+                // Строка на правило: название и цель слева, значение и вердикт справа.
+                // Тап открывает ввод числа за эту дату (макет 13, дневник).
+                AppCard {
+                    objectName: "diaryRules"
+                    spacing: Spacing.itemGap
                     width: parent.width
-                    visible: !page.selectedSessionHasData()
-                    text: page.hasProgram ? qsTr("Тренировка за этот день не записана.") : qsTr("Тренировок пока нет: они появятся здесь после первой записанной тренировки.")
-                    font: Typography.caption
-                    color: Theme.textMuted
-                    wrapMode: Text.WordWrap
+
+                    RowLayout {
+                        objectName: "diaryRulesHeader"
+                        spacing: Spacing.itemGap
+                        width: parent.width
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Правила программы")
+                            font: Typography.sectionTitle
+                            color: Theme.textPrimary
+                            wrapMode: Text.WordWrap
+                        }
+                        Label {
+                            objectName: "diaryRulesCounter"
+                            text: page.ruleCountText(dayCard.day !== null ? dayCard.day.values : null)
+                            font: Typography.caption
+                            color: Theme.textMuted
+                        }
+                    }
+                    Repeater {
+                        id: dayValues
+                        model: dayCard.day ? dayCard.day.values : null
+                        delegate: RowLayout {
+                            id: ruleRow
+                            readonly property var cell: typeof modelData !== "undefined" ? modelData : model
+                            spacing: 0
+                            width: dayValues.parent.width
+
+                            AppButton {
+                                id: valueButton
+                                readonly property var cell: ruleRow.cell
+                                readonly property var badge: page.verdictBadge(valueButton.cell.verdict)
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                implicitHeight: Math.max(Theme.touchMin, contentItem.implicitHeight + topPadding + bottomPadding)
+                                objectName: "diaryValue_" + dayCard.dayDate + "_" + cell.ruleId
+                                enabled: dayCard.canEdit && cell.editable !== false
+                                text: cell.title + ": " + page.displayValue(cell.value) + (cell.unit ? " " + page.unitLabel(cell.unit) : "") + "\n" + qsTr("Норма: %1%2").arg(cell.target).arg(cell.unit ? " " + page.unitLabel(cell.unit) : "") + " · " + page.verdictFor(cell.verdict).label
+                                variant: AppButton.Ghost
+                                contentItem: Column {
+                                    // Цвет вердикта наружу: подсветка значения и тест читают
+                                    // одно свойство, а не разбирают строки подписей.
+                                    readonly property color color: page.verdictFor(valueButton.cell.verdict).color
+                                    spacing: 2
+
+                                    RowLayout {
+                                        spacing: Spacing.itemGap
+                                        width: parent.width
+
+                                        Column {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 2
+
+                                            Label {
+                                                width: parent.width
+                                                text: valueButton.cell.title
+                                                font: Typography.body
+                                                color: Theme.textPrimary
+                                                wrapMode: Text.WordWrap
+                                            }
+                                            Label {
+                                                width: parent.width
+                                                text: qsTr("цель %1%2").arg(valueButton.cell.target).arg(valueButton.cell.unit ? " " + page.unitLabel(valueButton.cell.unit) : "")
+                                                font: Typography.caption
+                                                color: Theme.textMuted
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                        ColumnLayout {
+                                            Layout.alignment: Qt.AlignVCenter
+                                            Layout.maximumWidth: parent.width * 0.45
+                                            spacing: 2
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: {
+                                                    const value = page.displayValue(valueButton.cell.value);
+                                                    return value !== "—" && valueButton.cell.unit ? value + " " + page.unitLabel(valueButton.cell.unit) : value;
+                                                }
+                                                font: Typography.bodyStrong
+                                                color: Theme.textPrimary
+                                                horizontalAlignment: Text.AlignRight
+                                                wrapMode: Text.WrapAnywhere
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                color: valueButton.badge.color
+                                                font: Typography.captionStrong
+                                                text: valueButton.badge.label
+                                                horizontalAlignment: Text.AlignRight
+                                                wrapMode: Text.WordWrap
+                                            }
+                                        }
+                                    }
+                                    // Разделитель вместо отступа: строки правил идут подряд, и
+                                    // линия отделяет один факт от другого дешевле карточки.
+                                    Rectangle {
+                                        width: parent.width
+                                        height: Theme.borderWidth
+                                        color: Theme.borderSubtle
+                                    }
+                                }
+                                onClicked: page.editNumber(dayCard.dayDate, valueButton.enabled, cell, false)
+                            }
+                            AppButton {
+                                id: quickMark
+                                readonly property bool markedDone: ruleRow.cell.verdict === "done"
+                                objectName: "diaryQuickMark_" + dayCard.dayDate + "_" + ruleRow.cell.ruleId
+                                Layout.preferredWidth: Theme.touchMin
+                                implicitWidth: Theme.touchMin
+                                visible: valueButton.enabled && typeof ruleRow.cell.quickValue === "number"
+                                variant: AppButton.Ghost
+                                Accessible.role: Accessible.CheckBox
+                                Accessible.checked: markedDone
+                                Accessible.name: markedDone ? qsTr("Снять отметку «%1»").arg(ruleRow.cell.title) : qsTr("Отметить «%1» по цели").arg(ruleRow.cell.title)
+                                ToolTip.visible: hovered
+                                ToolTip.delay: 450
+                                ToolTip.text: Accessible.name
+
+                                contentItem: Item {
+                                    SelectionMark {
+                                        anchors.centerIn: parent
+                                        checked: quickMark.markedDone
+                                        failed: ruleRow.cell.verdict === "failed"
+                                        pressed: quickMark.pressed
+                                    }
+                                }
+                                onClicked: {
+                                    if (!page.openDay(dayCard.dayDate, valueButton.enabled))
+                                        return;
+                                    if (!page.viewModel.saveRuleValue(ruleRow.cell.ruleId, markedDone ? null : ruleRow.cell.quickValue))
+                                        Demo.notify(qsTr("Не удалось сохранить отметку"));
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        width: parent.width
+                        objectName: "diaryRulesEmpty"
+                        visible: dayValues.count === 0
+                        text: page.hasProgram ? qsTr("В программе пока нет ежедневных числовых правил. Добавьте нужные показатели в разделе «Правила и отметки» программы.") : qsTr("Программы пока нет: вес и заметка сохраняются как личные записи. Отмечать правила можно после выбора программы — во вкладке «Программы».")
+                        font: Typography.caption
+                        color: Theme.textMuted
+                        wrapMode: Text.WordWrap
+                    }
                 }
-            }
-        }
-        // — Прошедшие тренировки: история занятий живёт в дневнике —
-        // Раньше она была блоком «История» в профиле, рядом с демонстрационной
-        // аналитикой: два источника правды об одном. Теперь история — там же, где
-        // даты, из которых она состоит (док 13, §2).
-        Column {
-            objectName: "diaryHistory"
-            spacing: Spacing.listGap
-            visible: page.hasModel && page.viewModel.sessions.count > 0
-            width: parent.width
+                // — Заметка дня: отдельная карточка, как в макете 13 —
+                AppCard {
+                    objectName: "diaryNoteCard"
+                    spacing: Spacing.listGap
+                    width: parent.width
 
-            RowLayout {
-                spacing: Spacing.itemGap
-                width: parent.width
+                    Label {
+                        width: parent.width
+                        text: qsTr("Заметка дня")
+                        font: Typography.overline
+                        color: Theme.textSecondary
+                    }
+                    Label {
+                        objectName: "diaryNotePreview"
+                        width: parent.width
+                        visible: !dayCard.editingNote
+                        text: dayCard.day && dayCard.day.note.length > 0 ? dayCard.day.note : qsTr("Заметка дня пока не добавлена")
+                        font: Typography.body
+                        color: Theme.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                    AppButton {
+                        objectName: "diaryNoteEdit_" + dayCard.dayDate
+                        width: parent.width
+                        visible: !dayCard.editingNote && dayCard.canEdit
+                        text: noteInput.text !== dayCard.savedNote ? qsTr("Продолжить заметку") : dayCard.day && dayCard.day.note.length > 0 ? qsTr("Изменить заметку") : qsTr("Добавить заметку")
+                        variant: AppButton.Secondary
+                        onClicked: {
+                            dayCard.editingNote = true;
+                            noteInput.focusInput();
+                        }
+                    }
+                    AppTextArea {
+                        id: noteInput
+                        width: parent.width
+                        visible: dayCard.editingNote
+                        objectName: "diaryNote_" + dayCard.dayDate
+                        enabled: dayCard.canEdit
+                        placeholderText: qsTr("Заметка дня (необязательно)")
+                    }
+                    RowLayout {
+                        width: parent.width
+                        visible: dayCard.editingNote
+                        spacing: Spacing.itemGap
 
-                Label {
-                    Layout.fillWidth: true
-                    text: qsTr("Прошедшие тренировки")
-                    font: Typography.sectionTitle
-                    color: Theme.textPrimary
-                    wrapMode: Text.WordWrap
+                        AppButton {
+                            objectName: "diaryNoteCollapse_" + dayCard.dayDate
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: qsTr("Свернуть")
+                            Accessible.name: qsTr("Свернуть заметку")
+                            variant: AppButton.Secondary
+                            onClicked: dayCard.editingNote = false
+                        }
+                        AppButton {
+                            objectName: "diaryNoteSave_" + dayCard.dayDate
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: qsTr("Сохранить")
+                            Accessible.name: qsTr("Сохранить заметку")
+                            variant: AppButton.Primary
+                            compact: true
+                            enabled: dayCard.canEdit
+                            onClicked: {
+                                if (!page.openDay(dayCard.dayDate, dayCard.canEdit))
+                                    return;
+                                dayCard.noteSaveFailed = !page.viewModel.saveNote(noteInput.text);
+                                if (!dayCard.noteSaveFailed) {
+                                    dayCard.savedNote = noteInput.text;
+                                    delete page.noteDrafts[dayCard.dayDate];
+                                    dayCard.editingNote = false;
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        objectName: "diaryNoteError_" + dayCard.dayDate
+                        width: parent.width
+                        visible: dayCard.noteSaveFailed
+                        text: qsTr("Не удалось сохранить заметку. Повторите попытку.")
+                        font: Typography.caption
+                        color: Theme.negative
+                        wrapMode: Text.WordWrap
+                    }
                 }
-                Label {
-                    text: page.viewModel.sessions.count > 0 ? String(page.viewModel.sessions.count) : ""
-                    font: Typography.caption
-                    color: Theme.textMuted
-                }
-            }
-            AppCard {
-                paddingHorizontal: 0
-                paddingVertical: Spacing.listGap
-                spacing: 0
-                width: parent.width
+                // — Тренировка дня: результат занятия этой даты —
+                // Источник — сессия из БД, а не отметка правила: дневник показывает
+                // факт (длительность, тоннаж), если тренировка была записана.
+                Column {
+                    objectName: "diaryWorkout"
+                    spacing: Spacing.listGap
+                    width: parent.width
 
-                Repeater {
-                    model: page.hasModel ? page.viewModel.sessions : null
-
-                    delegate: Item {
-                        required property int index
-                        required property string date
-                        required property string title
-                        // Имя не `state`: у Item оно уже есть (механизм состояний),
-                        // и объявление одноимённого свойства ломает его.
-                        required property string workoutState
-                        required property int minutes
-                        required property real tonnage
-
-                        height: Theme.touchMin
+                    Label {
+                        width: parent.width
+                        text: qsTr("Тренировка дня")
+                        font: Typography.sectionTitle
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                    }
+                    AppCard {
+                        spacing: Spacing.listGap
+                        visible: page.selectedSessionHasData()
                         width: parent.width
 
                         RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: Spacing.cardPadding
-                            anchors.rightMargin: Spacing.cardPadding
-                            spacing: Spacing.listGap
+                            spacing: Spacing.itemGap
+                            width: parent.width
 
                             Column {
                                 Layout.fillWidth: true
@@ -1155,84 +1171,264 @@ PageScaffold {
                                 spacing: 2
 
                                 Label {
-                                    objectName: "diaryHistoryTitle_" + index
+                                    objectName: "diarySessionTitle"
                                     width: parent.width
-                                    elide: Text.ElideRight
-                                    text: title
-                                    font: Typography.body
+                                    text: page.sessionTitle()
+                                    font: Typography.bodyStrong
                                     color: Theme.textPrimary
+                                    wrapMode: Text.WordWrap
                                 }
                                 Label {
-                                    objectName: "diaryHistoryMeta_" + index
+                                    objectName: "diarySessionMeta"
                                     width: parent.width
-                                    elide: Text.ElideRight
-                                    text: page.shortDay(date) + " · " + page.sessionMeta({
-                                        title: title,
-                                        workoutState: workoutState,
-                                        minutes: minutes,
-                                        tonnage: tonnage
-                                    })
+                                    text: page.sessionMetaText()
                                     font: Typography.caption
                                     color: Theme.textSecondary
+                                    wrapMode: Text.WordWrap
+                                }
+                            }
+                            Rectangle {
+                                Layout.alignment: Qt.AlignVCenter
+                                color: Theme.accentSurface
+                                implicitHeight: 20
+                                implicitWidth: sessionBadge.implicitWidth + Spacing.listGap
+                                radius: Theme.radiusSm
+
+                                Label {
+                                    id: sessionBadge
+
+                                    anchors.centerIn: parent
+                                    color: Theme.accent
+                                    font: Typography.captionStrong
+                                    text: qsTr("записана")
                                 }
                             }
                         }
-                        Rectangle {
-                            anchors.bottom: parent.bottom
-                            anchors.left: parent.left
-                            anchors.leftMargin: Spacing.cardPadding
-                            anchors.right: parent.right
-                            anchors.rightMargin: Spacing.cardPadding
-                            color: Theme.borderSubtle
-                            height: Theme.borderWidth
-                            visible: index < page.viewModel.sessions.count - 1
-                        }
                     }
-                }
-            }
-        }
-        AppButton {
-            width: parent.width
-            objectName: "diarySummaryToggle"
-            visible: page.dayCount > 0
-            text: page.summariesExpanded ? qsTr("Скрыть средние за период") : qsTr("Средние за период")
-            variant: AppButton.Secondary
-            onClicked: page.summariesExpanded = !page.summariesExpanded
-        }
-        Label {
-            width: parent.width
-            visible: page.dayCount > 0
-            text: qsTr("Отметки относятся к этой программе. Вес и заметка — общие для выбранной даты.")
-            font: Typography.caption
-            color: Theme.textMuted
-            wrapMode: Text.WordWrap
-        }
-        Loader {
-            width: parent.width
-            active: page.summariesExpanded
-            sourceComponent: Component {
-                AppCard {
-                    width: historyContent.width
-                    elevated: false
                     Label {
+                        objectName: "diaryWorkoutEmpty"
                         width: parent.width
-                        text: qsTr("По заполненным дням программы; пропуски не учитываются.")
+                        visible: !page.selectedSessionHasData()
+                        text: page.hasProgram ? qsTr("Тренировка за этот день не записана.") : qsTr("Тренировок пока нет: они появятся здесь после первой записанной тренировки.")
                         font: Typography.caption
                         color: Theme.textMuted
                         wrapMode: Text.WordWrap
                     }
-                    Repeater {
-                        model: page.hasModel ? page.viewModel.summaries : null
-                        delegate: Label {
+                }
+            }
+        }
+        Column {
+            objectName: "diaryHistoryContent"
+            visible: page.diarySection === 1
+            spacing: Spacing.listGap
+            width: parent.width
+            AppButton {
+                width: parent.width
+                objectName: "diarySummaryToggle"
+                visible: page.dayCount > 0
+                text: page.summariesExpanded ? qsTr("Скрыть средние за период") : qsTr("Средние за период")
+                variant: AppButton.Secondary
+                onClicked: page.summariesExpanded = !page.summariesExpanded
+            }
+            Loader {
+                width: parent.width
+                active: page.diarySection === 1 && page.summariesExpanded
+                sourceComponent: Component {
+                    AppCard {
+                        width: historyContent.width
+                        elevated: false
+                        Label {
                             width: parent.width
-                            objectName: "diarySummary_" + model.ruleId
-                            text: qsTr("%1 · среднее %2\nВ норме: %3 дн. · Мимо: %4 дн.").arg(model.title).arg(page.displayValue(model.average)).arg(model.daysInNorm).arg(model.daysOff)
-                            font: Typography.body
+                            text: qsTr("По заполненным дням программы; пропуски не учитываются.")
+                            font: Typography.caption
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                        }
+                        Repeater {
+                            model: page.hasModel ? page.viewModel.summaries : null
+                            delegate: Label {
+                                width: parent.width
+                                objectName: "diarySummary_" + model.ruleId
+                                text: qsTr("%1 · среднее %2\nВ норме: %3 дн. · Мимо: %4 дн.").arg(model.title).arg(page.displayValue(model.average)).arg(model.daysInNorm).arg(model.daysOff)
+                                font: Typography.body
+                                color: Theme.textSecondary
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+                    }
+                }
+            }
+            Column {
+                objectName: "diaryHistory"
+                spacing: Spacing.listGap
+                visible: page.sessionCount > 0
+                width: parent.width
+
+                RowLayout {
+                    spacing: Spacing.itemGap
+                    width: parent.width
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Прошедшие тренировки")
+                        font: Typography.sectionTitle
+                        color: Theme.textPrimary
+                        wrapMode: Text.WordWrap
+                    }
+                    Label {
+                        text: String(page.sessionCount)
+                        font: Typography.caption
+                        color: Theme.textMuted
+                    }
+                }
+                Repeater {
+                    id: historySessions
+                    model: page.diarySection === 1 ? Math.min(page.sessionCount, page.historyLimit) : 0
+
+                    delegate: AppCard {
+                        id: historySession
+                        required property int index
+                        readonly property var session: {
+                            page.revision;
+                            return index < page.sessionCount ? page.viewModel.sessions.get(index) : null;
+                        }
+
+                        readonly property bool expanded: !!session && !!session.sessionId && page.expandedSessionId === session.sessionId
+                        objectName: "diaryHistoryCard_" + index
+                        width: historySessions.parent.width
+                        elevated: false
+                        borderColor: expanded ? Theme.accentSurfaceLine : Theme.border
+                        paddingHorizontal: Spacing.itemGap
+                        paddingVertical: Spacing.itemGap
+                        spacing: 0
+
+                        AppButton {
+                            objectName: "diaryHistorySession_" + index
+                            width: parent.width
+                            implicitHeight: Math.max(Theme.touchMin, contentItem.implicitHeight + topPadding + bottomPadding)
+                            padding: Spacing.itemGap
+                            variant: AppButton.Ghost
+                            enabled: historySession.session && !!historySession.session.sessionId
+                            Accessible.name: historyTitle.text + " · " + historyDateLabel.text + (historyMeta.text ? " · " + historyMeta.text : "")
+                            Accessible.description: historySession.expanded ? qsTr("Свернуть упражнения") : qsTr("Показать упражнения")
+                            onClicked: page.toggleHistorySession(historySession.session.sessionId)
+
+                            contentItem: RowLayout {
+                                spacing: Spacing.listGap
+
+                                Column {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    spacing: 4
+
+                                    Label {
+                                        id: historyDateLabel
+                                        objectName: "diaryHistoryDate_" + index
+                                        width: parent.width
+                                        text: session ? page.historyDate(session.date) : ""
+                                        font: Typography.captionStrong
+                                        color: Theme.accentInk
+                                    }
+                                    Label {
+                                        id: historyTitle
+                                        objectName: "diaryHistoryTitle_" + index
+                                        width: parent.width
+                                        text: session ? session.title : ""
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        font: Typography.bodyStrong
+                                        color: Theme.textPrimary
+                                    }
+                                    Label {
+                                        id: historyMeta
+                                        objectName: "diaryHistoryMeta_" + index
+                                        width: parent.width
+                                        text: page.sessionMeta(session, true)
+                                        visible: text.length > 0
+                                        wrapMode: Text.WordWrap
+                                        font: Typography.caption
+                                        color: Theme.textSecondary
+                                    }
+                                }
+                                AppIcon {
+                                    name: "chevronDown"
+                                    iconColor: historySession.expanded ? Theme.accent : Theme.textSecondary
+                                    rotation: historySession.expanded ? 180 : 0
+                                    Behavior on rotation {
+                                        NumberAnimation {
+                                            duration: Theme.pageTransitionDuration
+                                            easing.type: Easing.OutCubic
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            x: Spacing.itemGap
+                            width: parent.width - Spacing.itemGap * 2
+                            color: Theme.borderSubtle
+                            height: Theme.borderWidth
+                            visible: historySession.expanded
+                        }
+                        Repeater {
+                            model: historySession.expanded ? page.expandedSessionExercises : null
+                            delegate: AppButton {
+                                id: historyExercise
+                                required property var modelData
+                                objectName: "diaryHistoryExercise_" + modelData.exerciseId
+                                width: parent.width
+                                leftPadding: Spacing.itemGap
+                                rightPadding: Spacing.itemGap
+                                implicitHeight: Math.max(Theme.touchMin, contentItem.implicitHeight + topPadding + bottomPadding)
+                                variant: AppButton.Ghost
+                                text: modelData.title || qsTr("Упражнение")
+                                onClicked: page.exerciseRequested(modelData.exerciseId, modelData.title || "")
+
+                                contentItem: RowLayout {
+                                    spacing: Spacing.itemGap
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: historyExercise.text
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        font: Typography.body
+                                        color: Theme.textPrimary
+                                    }
+                                    AppIcon {
+                                        name: "chevronDown"
+                                        iconColor: Theme.textSecondary
+                                        rotation: -90
+                                    }
+                                }
+                            }
+                        }
+                        Label {
+                            width: parent.width
+                            padding: Spacing.itemGap
+                            visible: historySession.expanded && (!page.expandedSessionExercises || page.expandedSessionExercises.length === 0)
+                            text: page.expandedSessionExercises ? qsTr("В этой тренировке нет записанных упражнений.") : qsTr("Не удалось загрузить упражнения. Сверните и откройте тренировку ещё раз.")
+                            font: Typography.caption
                             color: Theme.textSecondary
                             wrapMode: Text.WordWrap
                         }
                     }
                 }
+                AppButton {
+                    objectName: "diaryShowMoreSessions"
+                    visible: page.sessionCount > page.historyLimit
+                    text: qsTr("Показать ещё тренировки")
+                    variant: AppButton.Secondary
+                    width: parent.width
+                    onClicked: page.historyLimit += 8
+                }
+            }
+            Label {
+                visible: page.sessionCount === 0
+                color: Theme.textSecondary
+                font: Typography.body
+                text: qsTr("Здесь появятся записанные тренировки.")
+                width: parent.width
+                wrapMode: Text.WordWrap
             }
         }
     }
@@ -1360,8 +1556,8 @@ PageScaffold {
         readonly property bool sameDay: page.activeDate === editDate && page.programId === programContext && page.selectedDay !== null && page.selectedDay.editable
         width: Math.min(page.width - Spacing.screenPadding * 2, page.numberPopupMaxWidth)
         expandsOnDrag: true
-        maximumExpandedHeight: implicitHeight
-        collapsedHeight: Math.min(implicitHeight, Math.max(160, usableHeight * 0.78))
+        maximumExpandedHeight: Math.max(0, usableHeight - 2 * Spacing.safeGap)
+        collapsedHeight: Math.min(implicitHeight, maximumExpandedHeight, Math.max(160, usableHeight * 0.78))
         restingY: Math.max(0, usableHeight - collapsedHeight - Spacing.safeGap)
 
         function setValue(key, text) {
@@ -1398,6 +1594,7 @@ PageScaffold {
             SwipeDismissHandle {
                 id: measurementGrip
                 Layout.fillWidth: true
+                objectName: "diaryMeasurementGrip"
                 onDismissed: measurementPopup.close()
             }
             RowLayout {

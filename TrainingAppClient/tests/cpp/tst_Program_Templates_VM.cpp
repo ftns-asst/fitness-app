@@ -28,6 +28,7 @@ class AProgram_Templates_VM_Test : public QObject
 
 private slots:
 	void createsDraftAndEmitsOnlyAfterPersistence();
+	void createsPsmfWithDefaultRules();
 	void invalidMapsDoNotReachPersistence();
 	void failureClearsPreviousSuccess();
 	void noServiceFailsClearly();
@@ -63,6 +64,20 @@ void AProgram_Templates_VM_Test::createsDraftAndEmitsOnlyAfterPersistence()
 	QVERIFY(store.Draft.Initial_Measurement.Has_Neck_Cm);
 	QVERIFY(!store.Draft.Initial_Measurement.Has_Waist_Cm);
 	QCOMPARE(store.Draft.Program.State, Program_Model::EProgram_State::Draft);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AProgram_Templates_VM_Test::createsPsmfWithDefaultRules()
+{
+	ATemplates_VM_Test_Store store;
+	AProgram_Template_Service service(&store);
+	Avm_Program_Templates vm(&service);
+	QVERIFY(vm.createPsmfDraft("owner", "2026-11-08"));
+	QCOMPARE(store.Draft.Rules.size(), 4);
+	QCOMPARE(store.Draft.Rules.at(0).Target_Max, 1300.0);
+	QCOMPARE(store.Draft.Rules.at(1).Target_Min, 180.0);
+	QVERIFY(!store.Draft.Has_Initial_Measurement);
+	QCOMPARE(store.Draft.Measurement_Interval_Days, 3);
+	QCOMPARE(store.Draft.Slots.size(), 4);
 }
 //-------------------------------------------------------------------------------------------------------------
 void AProgram_Templates_VM_Test::invalidMapsDoNotReachPersistence()

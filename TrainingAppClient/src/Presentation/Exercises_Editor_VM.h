@@ -15,11 +15,7 @@ class QTimer;
 // Одна форма на создание и правку: loadExisting(id) переключает в режим
 // правки (поля читаются из кэша репозитория), пустая форма — создание.
 //
-// Состояние «Публичное» в правке не читается из объекта упражнения (в ответе
-// API поля is_public нет, docs/03, §3.9): оно определяется вхождением в
-// публичный набор — при loadExisting отправляется Load_Public_List, и
-// Is_Public поднимается, когда id найден в списке. Для нового упражнения —
-// выключено.
+// Видимость берётся из is_public в кэше ответа API. Новое упражнение приватное.
 //
 // Валидация до отправки: имя непустое после trim; выбранные группы мышц и
 // инвентарь обязаны быть значениями справочников (unknown value — отказ, а не
@@ -91,8 +87,6 @@ private slots:
 	void on_Create_Finished(int in_request_id, const SExercises_Item &in_item, const AApi_Error &in_error);
 	void on_Update_Finished(int in_request_id, const SExercises_Item &in_item, const AApi_Error &in_error);
 	void on_Delete_Finished(int in_request_id, const AApi_Error &in_error);
-	void on_Public_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items, bool in_from_cache,
-	                             const AApi_Error &in_error);
 	void on_Muscle_Groups_Finished(int in_request_id, const QStringList &in_groups, const AApi_Error &in_error);
 	void on_Equipments_Finished(int in_request_id, const QStringList &in_equipments, const AApi_Error &in_error);
 
@@ -100,6 +94,7 @@ private:
 	// Проверка значений по справочникам из кэша; unknown_value — отказ.
 	bool Values_Known(const QStringList &in_values, const QStringList &in_known, QString &out_error_key) const;
 	void Set_Error(const QString &in_key);
+	void Handle_Save_Result(const SExercises_Item &in_item, const AApi_Error &in_error, bool in_creating);
 	// Фото подтверждается сохранением: стейджинг коммитится в <id>.<ext>,
 	// снятое прежнее удаляется. Вызывается из успехов create/update.
 	void Commit_Photo_For(const QString &in_exercise_id);
@@ -122,10 +117,10 @@ private:
 	QString Staged_Photo_File;
 	bool Photo_Removed_Flag = false;
 	bool Is_Public_Flag = false;
+	bool Existing_Public_Flag = false;
 	bool Busy_Flag = false;
 	int Create_Request_Id = 0;
 	int Update_Request_Id = 0;
 	int Delete_Request_Id = 0;
-	int Public_Request_Id = 0;
 };
 //-------------------------------------------------------------------------------------------------------------

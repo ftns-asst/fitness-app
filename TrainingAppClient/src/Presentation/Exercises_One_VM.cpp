@@ -227,6 +227,11 @@ void Avm_Exercises_One::loadVideo()
 // ответ заменяет её, офлайн — она и остаётся (offline-first, как в каталоге).
 void Avm_Exercises_One::load(const QString &in_exercise_id)
 {
+	loadFromCatalog(in_exercise_id, {});
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Exercises_One::loadFromCatalog(const QString &in_exercise_id, const QString &in_name)
+{
 	if (Exercise_Id_Text != in_exercise_id.trimmed())
 		Clear_Video();
 	Current_Request_Id = 0;
@@ -234,6 +239,7 @@ void Avm_Exercises_One::load(const QString &in_exercise_id)
 	Loading_Flag = false;
 	Error_Key_Text.clear();
 	Exercise_Id_Text = in_exercise_id.trimmed();
+	Catalog_Name_Text = in_name;
 	From_Cache_Flag = false;
 	Clear_Exercise();
 	emit stateChanged();
@@ -258,7 +264,7 @@ void Avm_Exercises_One::load(const QString &in_exercise_id)
 	if (Repository_Instance->Load_Cached_One(Exercise_Id_Text, cached) && !cached.Name.isEmpty())
 		Apply_Item(cached, true);
 
-	const int request_id = Repository_Instance->Load_One(Exercise_Id_Text);
+	const int request_id = Repository_Instance->Load_One(Exercise_Id_Text, in_name);
 
 	if (request_id == 0)
 	{
@@ -285,7 +291,7 @@ void Avm_Exercises_One::refreshMedia()
 	Clear_Video();
 	emit exerciseChanged();
 	emit videoChanged();
-	Current_Request_Id = Repository_Instance->Load_One(Exercise_Id_Text);
+	Current_Request_Id = Repository_Instance->Load_One(Exercise_Id_Text, Catalog_Name_Text);
 	Refreshing_Media_Flag = Current_Request_Id != 0;
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -295,6 +301,7 @@ void Avm_Exercises_One::reset()
 	Refreshing_Media_Flag = false;
 	Error_Key_Text.clear();
 	Exercise_Id_Text.clear();
+	Catalog_Name_Text.clear();
 	From_Cache_Flag = false;
 	Loading_Flag = false;
 	Clear_Video();

@@ -98,6 +98,93 @@ QString Build_Structure(const Program_Model::SProgram &in_program,
 	out_structure = {{"days_of_week", weekdays}, {"weeks", weeks}};
 	return {};
 }
+
+QJsonArray Program_Week_Schedule(const QJsonValue &in_week)
+{
+	QJsonArray days;
+	for (const QJsonValue &value : in_week.toObject().value("days").toArray())
+	{
+		QJsonObject day = value.toObject();
+		QJsonArray exercises;
+		for (const QJsonValue &exercise_value : day.value("exercises").toArray())
+		{
+			QJsonObject exercise = exercise_value.toObject();
+			exercise.remove("id");
+			exercise.remove("exercise_name");
+			exercise.remove("order_index");
+			if (exercise.value("target_weight_kg").isNull())
+				exercise.remove("target_weight_kg");
+			if (exercise.value("target_percent_1rm").isNull())
+				exercise.remove("target_percent_1rm");
+			if (exercise.value("rest_seconds").isNull())
+				exercise.remove("rest_seconds");
+			exercises.append(exercise);
+		}
+		day.insert("exercises", exercises);
+		days.append(day);
+	}
+	return days;
+}
+
+bool Has_Week_Overrides(const QJsonArray &in_weeks)
+{
+	if (in_weeks.size() < 2)
+		return false;
+	const QJsonArray first = Program_Week_Schedule(in_weeks.first());
+	for (qsizetype index = 1; index < in_weeks.size(); ++index)
+		if (Program_Week_Schedule(in_weeks.at(index)) != first)
+			return true;
+	return false;
+}
+
+bool Has_Percentage_Load(const QJsonArray &in_weeks)
+{
+	for (const QJsonValue &week : in_weeks)
+		for (const QJsonValue &day : week.toObject().value("days").toArray())
+			for (const QJsonValue &exercise : day.toObject().value("exercises").toArray())
+				if (exercise.toObject().value("target_percent_1rm").toDouble() > 0)
+					return true;
+	return false;
+}
+
+QJsonObject Personal_Records_By_Exercise(const QJsonArray &in_records)
+{
+	QJsonObject records;
+	for (const QJsonValue &value : in_records)
+	{
+		const QJsonObject record = value.toObject();
+		const QString exercise_id = Wire_ID(record.value("exercise_id").toString());
+		const double weight = record.value("weight_kg").toDouble();
+		if (!exercise_id.isEmpty() && weight > 0 && weight < 10000)
+			records.insert(exercise_id, weight);
+	}
+	return records;
+}
+
+void Preserve_Server_Weeks(const QJsonObject &in_snapshot, QJsonObject &in_out_structure)
+{
+	const QJsonArray saved_weeks = in_snapshot.value("weeks").toArray();
+	QJsonArray weeks = in_out_structure.value("weeks").toArray();
+	if (saved_weeks.isEmpty() || weeks.size() < 2)
+		return;
+	for (qsizetype index = 1; index < weeks.size() && index < saved_weeks.size(); ++index)
+	{
+		QHash<int, QJsonObject> saved_days;
+		for (const QJsonValue &value : Program_Week_Schedule(saved_weeks.at(index)))
+		{
+			const QJsonObject day = value.toObject();
+			saved_days.insert(day.value("day_of_week").toInt(), day);
+		}
+		QJsonArray days;
+		for (const QJsonValue &value : weeks.at(index).toObject().value("days").toArray())
+		{
+			const QJsonObject day = value.toObject();
+			days.append(saved_days.value(day.value("day_of_week").toInt(), day));
+		}
+		weeks.replace(index, QJsonObject{{"days", days}});
+	}
+	in_out_structure.insert("weeks", weeks);
+}
 } // namespace
 
 //-------------------------------------------------------------------------------------------------------------
@@ -246,6 +333,224 @@ void Avm_Server_Programs::loadDraft(const QString &in_id)
 		return;
 	}
 	Send_Read(EOperation::Detail, "/programs/" + Draft_Id);
+}
+//-------------------------------------------------------------------------------------------------------------
+bool Avm_Server_Programs::openUserProgram(const QString &in_id)
+{
+	const QString id = Wire_ID(in_id);
+	if (id.isEmpty() || !authenticated())
+		return false;
+	const QString local_id = Program_Repository->Local_Program_For_Server(Session->User_ID(), id);
+	if (!local_id.isEmpty())
+	{
+		emit userProgramReady(local_id);
+		return true;
+	}
+	if (busy() && (Workout_Exercise_Request > 0 || Operation != EOperation::List))
+		return false;
+	if (Draft_Id == id && Draft.value("state").toString() != "needs_measurement")
+	{
+		const QString imported = Import_Program(QJsonObject::fromVariantMap(Draft));
+		if (!imported.isEmpty())
+		{
+			emit changed();
+			emit userProgramReady(imported);
+			return true;
+		}
+	}
+	Open_In_Library = true;
+	loadDraft(id);
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+QString Avm_Server_Programs::Import_Program(const QJsonObject &in_row)
+{
+	using namespace Program_Model;
+	const QString account = Session->User_ID();
+	const QString id = Wire_ID(in_row.value("id").toString());
+	const QString local_id = Program_Repository->Local_Program_For_Server(account, id);
+	if (id.isEmpty() || Sync_Local_User.isEmpty() ||
+	    !Program_Repository->Claim_Program_Sync_Owner(Sync_Local_User, account))
+		return {};
+
+	const QJsonArray weeks = in_row.value("weeks").toArray();
+	const int length = in_row.value("weeks_count").toInt();
+	const QString title = in_row.value("name").toString().trimmed();
+	if (weeks.isEmpty() || length < 1 || length > 52 || title.isEmpty())
+		return {};
+
+	SProgram program;
+	QVector<SGoal_Target> targets;
+	QVector<SProgram_Day> old_days;
+	QVector<SDay_Exercise> old_exercises;
+	QVector<SWeek_Slot> old_slots;
+	const bool linked = !local_id.isEmpty();
+	if (linked)
+	{
+		if (!Program_Repository->Should_Pull_Server_Program(account, id, in_row.value("updated_at").toString()))
+			return local_id;
+		if (!Program_Repository->Load_Program_Full(local_id, program, targets, old_days, old_exercises, old_slots))
+			return {};
+	}
+	else
+	{
+		program.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		program.User_Id = Sync_Local_User;
+		program.Created_At = in_row.value("created_at").toString();
+		const QDate start = QDate::fromString(in_row.value("start_date").toString().left(10), Qt::ISODate);
+		if (start.isValid())
+		{
+			program.Actual_Start_Date = start.toString(Qt::ISODate);
+			program.Term.Start_Date = program.Actual_Start_Date;
+		}
+		const QString state = in_row.value("state").toString();
+		QString active;
+		if (state == "finished")
+			program.State = EProgram_State::Completed;
+		else if (state == "in_progress" && start.isValid())
+			program.State = Program_Repository->Get_Active_Program_Id(program.User_Id, active) && !active.isEmpty()
+			                    ? EProgram_State::Paused
+			                    : EProgram_State::Active;
+	}
+
+	program.Title = title;
+	program.Updated_At = in_row.value("updated_at").toString();
+	const QString goal = in_row.value("goal").toString();
+	From_String(goal == "fat_loss" ? QString("fatLoss") : goal, program.Goal);
+	From_String(in_row.value("level").toString(), program.Level);
+	program.Term.Extended_Weeks = qMin(program.Term.Extended_Weeks, length - 1);
+	program.Term.Weeks_Total = length - program.Term.Extended_Weeks;
+	program.Sync_State = ESync_State::Synced;
+
+	const QJsonArray weekdays = in_row.value("days_of_week").toArray();
+	const QJsonArray first_week = Program_Week_Schedule(weeks.first());
+	QJsonObject snapshot = in_row;
+	snapshot.insert("distinct_weeks", Has_Week_Overrides(weeks));
+	const QJsonObject previous = linked ? Program_Repository->Server_Program_Snapshot(local_id) : QJsonObject();
+	const QJsonArray previous_weeks = previous.value("weeks").toArray();
+	const bool structure_changed = previous_weeks.isEmpty() ||
+	                               first_week != Program_Week_Schedule(previous_weeks.first()) ||
+	                               previous.value("days_of_week") != weekdays;
+
+	QVector<SProgram_Day> days;
+	QVector<SWeek_Slot> week_slots;
+	QVector<SDay_Exercise> exercises;
+	for (int weekday = 1; weekday <= 7; ++weekday)
+	{
+		SWeek_Slot slot;
+		for (const SWeek_Slot &old_slot : old_slots)
+			if (old_slot.Day_Of_Week == weekday)
+				slot = old_slot;
+
+		SProgram_Day day;
+		for (const SProgram_Day &old_day : old_days)
+			if (old_day.ID == slot.Program_Day_Id)
+				day = old_day;
+		if (day.ID.isEmpty() && old_days.size() == 7 && old_days.at(weekday - 1).Kind == EDay_Kind::Rest)
+			day = old_days.at(weekday - 1);
+		const bool training = weekdays.contains(weekday);
+		if (day.ID.isEmpty())
+		{
+			day.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			day.Title = training ? tr("Тренировка") : tr("Отдых");
+		}
+		day.Program_Id = program.ID;
+		day.Order_Index = weekday - 1;
+		if (training)
+		{
+			if (day.Kind == EDay_Kind::Rest)
+				day.Kind = EDay_Kind::Workout;
+			if (slot.Kind == ESlot_Kind::Rest)
+				slot.Kind = ESlot_Kind::Workout;
+			slot.Program_Day_Id = day.ID;
+		}
+		else
+		{
+			day.Kind = EDay_Kind::Rest;
+			slot.Kind = ESlot_Kind::Rest;
+			slot.Program_Day_Id.clear();
+		}
+		days.append(day);
+
+		if (slot.ID.isEmpty())
+			slot.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		slot.Program_Id = program.ID;
+		slot.Day_Of_Week = weekday;
+		week_slots.append(slot);
+
+		QJsonArray rows;
+		for (const QJsonValue &value : first_week)
+			if (value.toObject().value("day_of_week").toInt() == weekday)
+				rows = value.toObject().value("exercises").toArray();
+		QSet<QString> used_exercises;
+		for (qsizetype index = 0; index < rows.size(); ++index)
+		{
+			SDay_Exercise exercise =
+			    AProgram_Repository::Decode_Server_Exercise(rows.at(index).toObject(), day.ID, int(index));
+			exercise.ID = QUuid::createUuid().toString(QUuid::WithoutBraces);
+			for (const SDay_Exercise &old : old_exercises)
+			{
+				if (old.Program_Day_Id != day.ID || old.Exercise_Id != exercise.Exercise_Id ||
+				    used_exercises.contains(old.ID))
+					continue;
+				SDay_Exercise merged = old;
+				merged.Order_Index = exercise.Order_Index;
+				merged.Sets = exercise.Sets;
+				merged.Reps_Min = exercise.Reps_Min;
+				merged.Reps_Max =
+				    old.Reps_Max == old.Reps_Min ? exercise.Reps_Max : qMax(exercise.Reps_Min, old.Reps_Max);
+				if (exercise.Has_Target_Weight_Kg || exercise.Has_Percent_Of_1rm || old.Has_Target_Weight_Kg ||
+				    old.Has_Percent_Of_1rm)
+					merged.Weight_Mode = exercise.Weight_Mode;
+				merged.Has_Target_Weight_Kg = exercise.Has_Target_Weight_Kg;
+				merged.Has_Percent_Of_1rm = exercise.Has_Percent_Of_1rm;
+				merged.Target_Weight_Kg = exercise.Target_Weight_Kg;
+				merged.Percent_Of_1rm = exercise.Percent_Of_1rm;
+				merged.Rest_Seconds = exercise.Rest_Seconds;
+				exercise = merged;
+				used_exercises.insert(old.ID);
+				break;
+			}
+			exercises.append(exercise);
+		}
+	}
+
+	const bool saved =
+	    linked ? Program_Repository->Merge_Server_Program(program, days, exercises, week_slots, account, snapshot,
+	                                                      structure_changed)
+	           : Program_Repository->Import_Server_Program(program, days, exercises, week_slots, account, snapshot);
+	if (saved && Has_Percentage_Load(weeks))
+		Refresh_Personal_Records();
+	return saved ? program.ID : QString();
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Refresh_Personal_Records()
+{
+	const QString account = Wire_ID(Session->User_ID());
+	if (account.isEmpty() || Records_Request > 0 || (Network && Network->offline()))
+		return;
+	SHttp_Request request;
+	request.Method = "GET";
+	request.Path = "/users/" + account + "/prs";
+	Records_Request = Session->Send_Authed(request);
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Server_Programs::Pull_Next_Program()
+{
+	if (!Network || Network->offline() || Pull_Request > 0 || Local_Request > 0 || !authenticated())
+		return;
+	while (!Programs_To_Pull.isEmpty())
+	{
+		const auto [id, updated_at] = Programs_To_Pull.takeFirst();
+		if (!Program_Repository->Should_Pull_Server_Program(Session->User_ID(), id, updated_at))
+			continue;
+		Pull_Program_Id = id;
+		SHttp_Request request;
+		request.Method = "GET";
+		request.Path = "/programs/" + Pull_Program_Id;
+		Pull_Request = Session->Send_Authed(request);
+		return;
+	}
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::createDraft(const QString &in_template_id, const QVariantList &in_days)
@@ -436,6 +741,9 @@ void Avm_Server_Programs::Save_Local_Program(const QString &in_id, const QString
 	Local_Account = account;
 	Local_Server_Id = server_id;
 	Local_Revision = program.Revision;
+	const QJsonObject snapshot = Program_Repository->Server_Program_Snapshot(in_id);
+	if (Has_Week_Overrides(snapshot.value("weeks").toArray()))
+		Preserve_Server_Weeks(snapshot, structure);
 	Local_Structure = structure;
 	if (has_link)
 	{
@@ -476,15 +784,7 @@ void Avm_Server_Programs::Send_Local(EOperation in_operation, const QByteArray &
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Server_Programs::Finish_Workout_Plan(const QJsonArray &in_records)
 {
-	QHash<QString, double> latest_weights;
-	for (const QJsonValue &value : in_records)
-	{
-		const QJsonObject record = value.toObject();
-		const QString exercise_id = Wire_ID(record.value("exercise_id").toString());
-		const double weight = record.value("weight_kg").toDouble();
-		if (!exercise_id.isEmpty() && weight > 0 && weight < 10000)
-			latest_weights.insert(exercise_id, weight);
-	}
+	const QJsonObject latest_weights = Personal_Records_By_Exercise(in_records);
 	QSet<QString> seen;
 	QStringList exercise_ids;
 	for (QVariant &value : Workout_Plan)
@@ -497,7 +797,7 @@ void Avm_Server_Programs::Finish_Workout_Plan(const QJsonArray &in_records)
 			exercise_ids.append(exercise_id);
 		}
 		const double percent = row.value("targetPercent").toDouble();
-		const double record = latest_weights.value(exercise_id);
+		const double record = latest_weights.value(exercise_id).toDouble();
 		const double target = qRound64(record * percent) / 100.0;
 		if (target > 0 && target <= 1000)
 		{
@@ -603,9 +903,28 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 		Handle_Local_Save(in_response);
 		return;
 	}
+	if (in_id > 0 && in_id == Records_Request)
+	{
+		Records_Request = 0;
+		if (in_response.Success && in_response.JSON.isArray())
+			Program_Repository->Save_Server_Records(Session->User_ID(),
+			                                        Personal_Records_By_Exercise(in_response.JSON.array()));
+		return;
+	}
+	if (in_id > 0 && in_id == Pull_Request)
+	{
+		Pull_Request = 0;
+		const QJsonObject row = in_response.JSON.object();
+		if (in_response.Success && Wire_ID(row.value("id").toString()) == Pull_Program_Id &&
+		    row.value("state").toString() != "needs_measurement" && !Import_Program(row).isEmpty())
+			emit changed();
+		Pull_Next_Program();
+		return;
+	}
 	if (in_id != Request_Id)
 		return;
 	Request_Id = 0;
+	const bool open_local = std::exchange(Open_In_Library, false);
 	if (Operation == EOperation::Workout_Records)
 	{
 		Finish_Workout_Plan(in_response.Success ? in_response.JSON.array() : QJsonArray());
@@ -644,6 +963,7 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 		else
 		{
 			Drafts.clear();
+			Programs_To_Pull.clear();
 			for (const QJsonValue &value : in_response.JSON.array())
 			{
 				const QJsonObject row = value.toObject();
@@ -651,10 +971,16 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 				if ((state == "in_progress" || state == "draft" || state == "needs_measurement" ||
 				     state == "finished") &&
 				    !Wire_ID(row.value("id").toString()).isEmpty())
+				{
 					Drafts.append(row.toVariantMap());
+					if (state != "needs_measurement")
+						Programs_To_Pull.append(
+						    {Wire_ID(row.value("id").toString()), row.value("updated_at").toString()});
+				}
 			}
 			Server_List_Loaded = true;
 			Program_Repository->Save_Server_Catalog(Session->User_ID(), Drafts);
+			Pull_Next_Program();
 			emit syncChanged();
 		}
 	}
@@ -676,6 +1002,25 @@ void Avm_Server_Programs::Handle_Response(int in_id, const SHttp_Response &in_re
 			emit changed();
 			if (created)
 				emit draftCreated(id);
+			else if (open_local)
+			{
+				if (row.value("state").toString() == "needs_measurement")
+				{
+					emit userProgramNeedsRecords(id);
+					return;
+				}
+				const QString local_id = Import_Program(row);
+				if (local_id.isEmpty())
+				{
+					Error_Key = "program_save_local_failed";
+					emit changed();
+				}
+				else
+				{
+					emit changed();
+					emit userProgramReady(local_id);
+				}
+			}
 			return;
 		}
 	}
@@ -761,7 +1106,11 @@ void Avm_Server_Programs::Handle_Local_Save(const SHttp_Response &in_response)
 		Finish_Local_Save("undefined_error");
 		return;
 	}
-	if (!Program_Repository->Mark_Server_Revision(Local_Program_Id, Local_Account, Local_Revision))
+	QJsonObject snapshot = Local_Structure;
+	snapshot.insert("id", id);
+	snapshot.insert("updated_at", row.value("updated_at"));
+	snapshot.insert("distinct_weeks", Has_Week_Overrides(snapshot.value("weeks").toArray()));
+	if (!Program_Repository->Mark_Server_Revision(Local_Program_Id, Local_Account, Local_Revision, snapshot))
 	{
 		Finish_Local_Save("program_save_local_failed");
 		return;
@@ -778,6 +1127,7 @@ void Avm_Server_Programs::Finish_Local_Save(const QString &in_error, bool in_ret
 		Skipped_Programs.insert(Local_Program_Id);
 	if (Network)
 		Sync_Timer.start(in_retry ? 15000 : 0);
+	Pull_Next_Program();
 	emit syncChanged();
 }
 //-------------------------------------------------------------------------------------------------------------
@@ -792,6 +1142,11 @@ void Avm_Server_Programs::Reset_Session()
 	Draft_Id.clear();
 	Workout_Plan.clear();
 	Missing_Workout_Exercises.clear();
+	Open_In_Library = false;
+	Pull_Request = 0;
+	Records_Request = 0;
+	Pull_Program_Id.clear();
+	Programs_To_Pull.clear();
 	Local_Request = 0;
 	Pending_Count = 0;
 	Server_List_Loaded = false;

@@ -7,6 +7,9 @@ TestCase {
     name: "MacroForm"
     function cleanup() {
         model.hasWeight = true;
+        model.profileAge = 0;
+        model.goal = "";
+        model.goalPercent = 0;
     }
     QtObject {
         id: model
@@ -17,6 +20,9 @@ TestCase {
         property bool hasBirthDate: true
         property string birthDate: "1995-06-10"
         property bool isFemale: true
+        property int profileAge: 0
+        property string goal: ""
+        property real goalPercent: 0
         property string activityLevel: "light"
         function activityLevels() {
             return [];
@@ -27,8 +33,8 @@ TestCase {
         function load(user) {
             return true;
         }
-        function calculate(user, weight, height, female, birth, activity, mode) {
-            submitted = [weight, height, female, birth, activity, mode];
+        function calculate(user, weight, height, female, birth, activity, mode, percent, age) {
+            submitted = [weight, height, female, birth, activity, mode, percent, age];
             return true;
         }
     }
@@ -64,5 +70,28 @@ TestCase {
         compare(model.submitted[3], "1990-01-01");
         compare(model.submitted[4], "moderate");
         model.hasWeight = true;
+    }
+    function test_prefillsProfileAgeAndSavesEditableAdjustment() {
+        model.profileAge = 30;
+        model.goal = "fatLoss";
+        model.goalPercent = 12.5;
+        const page = createTemporaryObject(form, testCase);
+        compare(page.ageValue, 30);
+        compare(page.currentMode, "fatLoss");
+        compare(page.currentPercent, 12.5);
+
+        const stepper = findChild(page, "macroGoalPercent");
+        stepper.edited(8.5);
+        page.calculate();
+        compare(model.submitted.slice(5), ["fatLoss", 8.5, 30]);
+
+        page.modeIndex = 2;
+        stepper.edited(6);
+        page.calculate();
+        compare(model.submitted.slice(5), ["muscle", 6, 30]);
+
+        page.modeIndex = 0;
+        page.calculate();
+        compare(model.submitted.slice(5), ["maintain", 0, 30]);
     }
 }

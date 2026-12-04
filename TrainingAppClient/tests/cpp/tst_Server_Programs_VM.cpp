@@ -3,6 +3,7 @@
 #include "Data/Exercises/Exercises_Repository.h"
 #include "Data/Network/Network_Monitor.h"
 #include "Data/Program/Program_Repository.h"
+#include "Presentation/Program_Catalog_VM.h"
 #include "Presentation/Server_Programs_VM.h"
 #include "Support/Test_Http_Server.h"
 
@@ -42,6 +43,7 @@ private slots:
 	void opensCachedProgramWhileListRefreshIsInFlight();
 	void preparesWorkoutWithLatestPersonalRecords();
 	void exportsLocalProgramAndRetriesStructureWithoutCreatingDuplicates();
+	void importsProgramOnceAndKeepsDifferentWeeksWhenEdited();
 };
 
 //-------------------------------------------------------------------------------------------------------------
@@ -413,6 +415,142 @@ void AServer_Programs_VM_Test::exportsLocalProgramAndRetriesStructureWithoutCrea
 	QVERIFY(session.Adopt_Session({QUuid::createUuid().toString(QUuid::WithoutBraces), "other", "refresh", {}, {}}));
 	QTRY_COMPARE(programs.syncErrorKey(), QString("local_programs_owned_by_another_account"));
 	QCOMPARE(server.Request_Count(), 8);
+}
+//-------------------------------------------------------------------------------------------------------------
+void AServer_Programs_VM_Test::importsProgramOnceAndKeepsDifferentWeeksWhenEdited()
+{
+	ATest_Http_Server server;
+	QVERIFY(server.Start());
+	AsHttp_Client http(server.Base_URL().resolved(QUrl("/api/v1")));
+	AsToken_Store tokens(0);
+	AsAuth_Session session(&http, &tokens);
+	SProgram_Test_Repositories repositories(http, session);
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	QVERIFY(repositories.Database.Open(directory.filePath("client.sqlite")));
+	AsNetwork_Monitor network(0, false);
+	Avm_Server_Programs programs(&session, &repositories.Exercises, &repositories.Programs);
+	programs.Enable_Background_Sync(&network, "u1");
+	QVERIFY(session.Adopt_Session({User_Id, "access", "refresh", {}, {}}));
+	Avm_Program_Catalog catalog(&repositories.Programs);
+	QVERIFY(catalog.reload("u1"));
+
+	QJsonObject summary{{"id", Program_Id},
+	                    {"name", "Two weeks"},
+	                    {"goal", "fitness"},
+	                    {"level", "beginner"},
+	                    {"state", "draft"},
+	                    {"weeks_count", 2},
+	                    {"days_of_week", QJsonArray{1}}};
+	QJsonObject detail = summary;
+	summary.insert("updated_at", "2026-11-16T10:00:00Z");
+	detail.insert("updated_at", summary.value("updated_at"));
+	QJsonArray weeks;
+	for (int week : {1, 2})
+	{
+		const QJsonObject exercise{{"exercise_id", Exercise_Id},
+		                           {"exercise_name", "Press"},
+		                           {"sets", 3},
+		                           {"target_reps", week == 1 ? 8 : 5},
+		                           {"rest_seconds", 90}};
+		const QJsonObject day{{"day_of_week", 1}, {"exercises", QJsonArray{exercise}}};
+		weeks.append(QJsonObject{{"week_number", week}, {"days", QJsonArray{day}}});
+	}
+	detail.insert("weeks", weeks);
+	STest_Http_Response reply;
+	reply.Status_Code = 200;
+	reply.Body = QJsonDocument(QJsonArray{summary}).toJson();
+	server.Enqueue_Response(reply);
+	reply.Body = QJsonDocument(detail).toJson();
+	server.Enqueue_Response(reply);
+	programs.loadDrafts();
+
+	auto &repository = repositories.Programs;
+	QTRY_VERIFY(!repository.Local_Program_For_Server(User_Id, Program_Id).isEmpty());
+	const QString local_id = repository.Local_Program_For_Server(User_Id, Program_Id);
+	QTRY_COMPARE(catalog.draft_list()->Row_Count(), 1);
+	QVERIFY(programs.unlinkedPrograms().isEmpty());
+	QVERIFY(repository.Pending_Server_Programs("u1", User_Id).isEmpty());
+	Program_Model::SProgram program;
+	QVERIFY(repository.Load_Program(local_id, program));
+	QCOMPARE(program.Title, QString("Two weeks"));
+	QSignalSpy opened(&programs, &Avm_Server_Programs::userProgramReady);
+	QVERIFY(programs.openUserProgram(Program_Id));
+	QCOMPARE(opened.size(), 1);
+	QCOMPARE(opened.first().at(0).toString(), local_id);
+	QCOMPARE(server.Request_Count(), 2);
+
+	QVector<Program_Model::SWeek_Slot> week_slots;
+	QVERIFY(repository.Load_Schedule(local_id, week_slots));
+	const QString day_id = week_slots.first().Program_Day_Id;
+	QVector<Program_Model::SDay_Exercise> exercises;
+	const QDate start(2026, 11, 16);
+	QVERIFY(repository.Load_Day_Exercises(day_id, exercises));
+	QCOMPARE(exercises.first().Reps_Min, 8);
+	QVERIFY(repository.Load_Server_Week_Exercises(local_id, start, start.addDays(7), day_id, exercises));
+	QCOMPARE(exercises.first().Reps_Min, 5);
+
+	QSignalSpy saved(&programs, &Avm_Server_Programs::localProgramSaved);
+	server.Enqueue_Response(reply);
+	server.Enqueue_Response(reply);
+	QVERIFY(repository.Change_Profile(local_id, "Edited plan", program.Goal, program.Level));
+	QTRY_COMPARE(saved.size(), 1);
+	QCOMPARE(server.Request_Count(), 4);
+	const QJsonArray uploaded = QJsonDocument::fromJson(server.Request_At(3).Body).object().value("weeks").toArray();
+	const QJsonObject second_day = uploaded.at(1).toObject().value("days").toArray().first().toObject();
+	QCOMPARE(second_day.value("exercises").toArray().first().toObject().value("target_reps").toInt(), 5);
+
+	QVERIFY(repository.Set_Measurement_Interval(local_id, 6));
+	summary.insert("name", "Edited on another device");
+	summary.insert("updated_at", "2026-11-17T10:00:00Z");
+	QJsonObject new_exercise = second_day.value("exercises").toArray().first().toObject();
+	new_exercise.insert("target_reps", 6);
+	new_exercise.insert("target_percent_1rm", 80);
+	new_exercise.insert("exercise_name", "Press");
+	weeks.replace(
+	    0, QJsonObject{{"week_number", 1},
+	                   {"days", QJsonArray{QJsonObject{{"day_of_week", 1}, {"exercises", QJsonArray{new_exercise}}}}}});
+	detail = summary;
+	detail.insert("weeks", weeks);
+	reply.Body = QJsonDocument(QJsonArray{summary}).toJson();
+	server.Enqueue_Response(reply);
+	reply.Body = QJsonDocument(detail).toJson();
+	server.Enqueue_Response(reply);
+	reply.Body = QJsonDocument(QJsonArray{QJsonObject{{"exercise_id", Exercise_Id}, {"weight_kg", 100}}}).toJson();
+	server.Enqueue_Response(reply);
+	programs.loadDrafts();
+	QTRY_VERIFY(repository.Load_Program(local_id, program) && program.Title == "Edited on another device");
+	QVERIFY(repository.Load_Day_Exercises(day_id, exercises));
+	QCOMPARE(exercises.first().Reps_Min, 6);
+	QCOMPARE(exercises.first().Percent_Of_1rm, 80.0);
+	QTRY_COMPARE(repository.Load_Server_Records(local_id).value(Exercise_Id).toDouble(), 100.0);
+	int interval = 0;
+	QVERIFY(repository.Get_Measurement_Interval(local_id, interval));
+	QCOMPARE(interval, 6);
+	QVERIFY(repository.Pending_Server_Programs("u1", User_Id).isEmpty());
+	QCOMPARE(repository.Local_Program_For_Server(User_Id, Program_Id), local_id);
+	QCOMPARE(server.Request_Count(), 7);
+
+	QString copy_id;
+	QVERIFY(!repository.Copy_Program("another-user", local_id, copy_id));
+	QVERIFY(copy_id.isEmpty());
+	QVERIFY(repository.Copy_Program("u1", local_id, copy_id));
+	QVERIFY(!copy_id.isEmpty() && copy_id != local_id);
+	QVERIFY(repository.Load_Program(copy_id, program));
+	QVERIFY(program.Source_Kind == Program_Model::EProgram_Source_Kind::Copy);
+	QVERIFY(program.State == Program_Model::EProgram_State::Draft);
+	QVERIFY(program.Actual_Start_Date.isEmpty());
+	QCOMPARE(program.Revision, 1);
+	QVERIFY(repository.Get_Measurement_Interval(copy_id, interval));
+	QCOMPARE(interval, 6);
+	QVERIFY(repository.Load_Schedule(copy_id, week_slots));
+	const QString copy_day = week_slots.first().Program_Day_Id;
+	QVERIFY(copy_day != day_id);
+	QVERIFY(repository.Load_Day_Exercises(copy_day, exercises));
+	QCOMPARE(exercises.first().Reps_Min, 6);
+	QVERIFY(repository.Load_Server_Week_Exercises(copy_id, start, start.addDays(7), copy_day, exercises));
+	QCOMPARE(exercises.first().Reps_Min, 5);
+	QCOMPARE(repository.Local_Program_For_Server(User_Id, Program_Id), local_id);
 }
 //-------------------------------------------------------------------------------------------------------------
 QTEST_GUILESS_MAIN(AServer_Programs_VM_Test)

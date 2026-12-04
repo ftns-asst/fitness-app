@@ -6,6 +6,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 //-------------------------------------------------------------------------------------------------------------
 // Авторасчёт КБЖУ (спринт S7, issue 50): BMR → TDEE → макросы.
 //
@@ -43,6 +45,7 @@ public:
 		// Поправка на цель: без неё результат описывал бы поддержание веса, а
 		// экран обещает «сколько нужно, чтобы худеть».
 		QString Goal;
+		std::optional<double> Goal_Percent;
 	};
 
 	// Результат расчёта. Числа округлены до целых: калории до 5 ккал, белки и
@@ -56,6 +59,8 @@ public:
 		double Protein_G = 0;
 		double Fat_G = 0;
 		double Carbs_G = 0;
+		QString Goal;
+		double Goal_Percent = 0;
 	};
 
 	// Рассчитывает макросы. false — не хватает данных; out_error_key получает
@@ -80,7 +85,7 @@ private:
 	bool Is_Valid_Input(const SInput &in_input, QString &out_error_key);
 	double Bmr(const SInput &in_input) const;
 	// Поправка на цель в долях от TDEE.
-	static double Goal_Adjust(const QString &in_goal);
+	static double Goal_Adjust(const SInput &in_input);
 
 	QString Logging_Category;
 };

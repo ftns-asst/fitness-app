@@ -50,7 +50,7 @@ Item {
                     Rectangle {
                         anchors.centerIn: parent
                         color: Theme.accentTint
-                        height: 52
+                        height: tabButton.height - 8
                         opacity: tabButton.active || tabButton.pressed || tabButton.hovered ? 1.0 : 0.0
                         radius: Theme.radiusLg
                         scale: tabButton.active ? 1.0 : 0.85
@@ -84,7 +84,7 @@ Item {
                     }
                     Column {
                         anchors.centerIn: parent
-                        spacing: 3
+                        spacing: 5
 
                         // Ширина подписи ограничена шириной вкладки: на узких
                         // экранах «Упражнения» иначе вылезает за соседние вкладки.

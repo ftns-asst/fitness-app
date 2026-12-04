@@ -28,6 +28,7 @@ TestCase {
         property bool busy: false
 
         signal fieldsChanged
+        signal saved(string exerciseId)
 
         function reset() {
             editorStub.selectedMuscleGroups = [];
@@ -120,6 +121,8 @@ TestCase {
     }
 
     function init() {
+        editorStub.reset();
+        editorStub.isPublic = false;
         page = createTemporaryObject(editorPageComponent, testCase);
         verify(page !== null);
         page.parent = testCase.Window.window.contentItem;
@@ -131,6 +134,19 @@ TestCase {
         page.Window.window.width = 390;
         page.Window.window.height = 900;
         wait(0);
+    }
+
+    function test_publicVisibilityControlsSubmitAndClosesOnSave() {
+        const selector = findChild(page, "exerciseVisibilitySelector");
+        const submit = findChild(page, "saveExerciseButton");
+        compare(submit.text, "Создать упражнение");
+        selector.selected(1);
+        compare(editorStub.isPublic, true);
+        compare(submit.text, "Опубликовать упражнение");
+        let finished = 0;
+        page.finished.connect(() => finished++);
+        editorStub.saved("public-id");
+        compare(finished, 1);
     }
 
     // Тап по чипу группы мышц: в selectedMuscleGroups попадает ключ

@@ -163,7 +163,6 @@ bool AsApp_Context::Initialize(const QStringList &in_arguments, QSettings &in_se
 	}
 
 	HTTP_Client_Instance = new AsHttp_Client(QUrl(Api_Base_URL), this);
-	Default_Programs_VM_Instance = new Avm_Default_Programs(HTTP_Client_Instance, this);
 	Network_Monitor_Instance = new AsNetwork_Monitor(this);
 
 	if (!HTTP_Client_Instance->Base_URL().isValid())
@@ -201,6 +200,7 @@ bool AsApp_Context::Initialize(const QStringList &in_arguments, QSettings &in_se
 	// контекстным свойством ExercisesVM.
 	Exercises_Repository_Instance =
 	    new AExercises_Repository(HTTP_Client_Instance, Auth_Session_Instance, SQL_Database_Instance, this);
+	Default_Programs_VM_Instance = new Avm_Default_Programs(HTTP_Client_Instance, Exercises_Repository_Instance, this);
 	Exercises_VM_Instance = new Avm_Exercises(Exercises_Repository_Instance, 50, this);
 	// Редактор своего упражнения (спринт U5): та же база зависимостей.
 	Exercises_Editor_VM_Instance = new Avm_Exercises_Editor(Exercises_Repository_Instance, this);
@@ -378,6 +378,8 @@ void AsApp_Context::Destroy_Stack()
 	Exercises_Editor_VM_Instance = 0;
 	delete Exercises_VM_Instance;
 	Exercises_VM_Instance = 0;
+	delete Default_Programs_VM_Instance;
+	Default_Programs_VM_Instance = 0;
 	delete Exercises_Repository_Instance;
 	Exercises_Repository_Instance = 0;
 
@@ -398,8 +400,6 @@ void AsApp_Context::Destroy_Stack()
 	Auth_Session_Instance = 0;
 	delete Token_Store_Instance;
 	Token_Store_Instance = 0;
-	delete Default_Programs_VM_Instance;
-	Default_Programs_VM_Instance = 0;
 	delete HTTP_Client_Instance;
 	HTTP_Client_Instance = 0;
 	delete Network_Monitor_Instance;

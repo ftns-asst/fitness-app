@@ -6,6 +6,7 @@
 #include "Data/Program/Stats_Repository.h"
 #include "Data/Program/Workout_Repository.h"
 #include "Data/Users/Users_Repository.h"
+#include "Domain/Rule_Engine.h"
 #include "Presentation/Program_Rows.h"
 
 #include <QDate>
@@ -214,7 +215,7 @@ bool Avm_Today::Load(const QString &in_user_id)
 	Weekday_Number = date.isValid() ? date.dayOfWeek() : 1;
 
 	Load_Day(week_slots, days, program);
-	Load_Day_Exercises(Slot_Day_Id_Text);
+	Load_Day_Exercises(program);
 	Load_Rules_For_Today();
 	Load_Session();
 
@@ -327,7 +328,7 @@ int Avm_Today::Find_Next_Training_Weekday(const QVector<SWeek_Slot> &in_slots) c
 	return 0;
 }
 //-------------------------------------------------------------------------------------------------------------
-void Avm_Today::Load_Day_Exercises(const QString &in_day_id)
+void Avm_Today::Load_Day_Exercises(const SProgram &in_program)
 {
 	QVector<SDay_Exercise> day_exercises;
 	QHash<QString, QString> titles;
@@ -335,7 +336,12 @@ void Avm_Today::Load_Day_Exercises(const QString &in_day_id)
 
 	Exercises->Set_Rows(QVector<QVariantMap>());
 
-	if (in_day_id.isEmpty() || !Program_Repository_Instance->Load_Day_Exercises(in_day_id, day_exercises))
+	if (Slot_Day_Id_Text.isEmpty())
+		return;
+	const QDate start = QDate::fromString(AMeasurement_Schedule::Start_Date_Of(in_program), Qt::ISODate);
+	if (!Program_Repository_Instance->Load_Server_Week_Exercises(in_program.ID, start, date_of_today(),
+	                                                             Slot_Day_Id_Text, day_exercises) &&
+	    !Program_Repository_Instance->Load_Day_Exercises(Slot_Day_Id_Text, day_exercises))
 		return;
 
 	for (int i = 0; i < day_exercises.size(); ++i)
@@ -751,16 +757,7 @@ bool Avm_Today::markCheckinDone(const QString &in_rule_id)
 
 	// «Выполнено» заполняет число целью: «не ниже» — нижней границей, «не выше» — верхней,
 	// «ровно» — точным значением.
-	double value = 0;
-
-	if (rule->Has_Target_Exact)
-		value = rule->Target_Exact;
-	else if (rule->Has_Target_Min)
-		value = rule->Target_Min;
-	else if (rule->Has_Target_Max)
-		value = rule->Target_Max;
-
-	return saveCheckin(in_rule_id, "done", value, true);
+	return saveCheckin(in_rule_id, "done", AsRule_Engine::Quick_Checkin_Value(*rule), true);
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Today::clearCheckin(const QString &in_rule_id)

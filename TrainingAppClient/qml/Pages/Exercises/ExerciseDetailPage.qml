@@ -38,6 +38,8 @@ PageScaffold {
 
     // Идентификатор задаёт оболочка до пуша (AppShell.exerciseDetailId).
     property string exerciseId: ""
+    property string catalogName: ""
+    property bool readyToLoad: false
 
     signal backRequested
     signal editRequested(string exerciseId)
@@ -47,18 +49,27 @@ PageScaffold {
     heroExtendsToTop: hasHeroMedia
     heroOverlap: hasHeroMedia ? 2 * Spacing.itemGap : 0
 
+    function reloadExercise() {
+        if (page.hasViewModel && page.hasId) {
+            if (page.catalogName && page.viewModel.loadFromCatalog)
+                page.viewModel.loadFromCatalog(page.exerciseId, page.catalogName);
+            else
+                page.viewModel.load(page.exerciseId);
+        }
+    }
+
     Component.onCompleted: {
-        if (page.hasViewModel && page.hasId)
-            page.viewModel.load(page.exerciseId);
+        page.readyToLoad = true;
+        page.reloadExercise();
     }
     onVisibleChanged: {
         // Возврат из редактора: имя и описание могли измениться.
-        if (visible && page.hasViewModel && page.hasId)
-            page.viewModel.load(page.exerciseId);
+        if (visible && page.readyToLoad)
+            page.reloadExercise();
     }
     onExerciseIdChanged: {
-        if (page.hasViewModel && page.hasId)
-            page.viewModel.load(page.exerciseId);
+        if (page.readyToLoad)
+            page.reloadExercise();
     }
     scrollHero: Item {
         id: hero

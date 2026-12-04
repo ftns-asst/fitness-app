@@ -124,6 +124,9 @@ bool Avm_Workout::Build_Plan(const QString &in_user_id, const QString &in_progra
 			Title_Text = day.Title;
 	if (Title_Text.isEmpty())
 		return Fail("Тренировочный день не найден");
+	QVector<SDay_Exercise> week_exercises;
+	if (Program_Repository_Instance->Load_Server_Week_Exercises(in_program_id, start, date, out_day_id, week_exercises))
+		prescriptions = week_exercises;
 	QVector<QString> ids;
 	for (const SDay_Exercise &exercise : prescriptions)
 		if (exercise.Program_Day_Id == out_day_id)
@@ -132,8 +135,23 @@ bool Avm_Workout::Build_Plan(const QString &in_user_id, const QString &in_progra
 	if (!Program_Repository_Instance->Load_Exercise_Titles(ids, titles))
 		return Fail(Program_Repository_Instance->Get_Last_Error());
 	Plan.clear();
+	const QJsonObject records = Program_Repository_Instance->Load_Server_Records(in_program_id);
 	for (const SDay_Exercise &exercise : prescriptions)
+	{
 		if (exercise.Program_Day_Id == out_day_id)
+		{
+			double weight = exercise.Has_Target_Weight_Kg ? exercise.Target_Weight_Kg : 0;
+			bool has_weight = exercise.Has_Target_Weight_Kg;
+			if (exercise.Has_Percent_Of_1rm)
+			{
+				const double record = records.value(exercise.Exercise_Id).toDouble();
+				const double target = qRound64(record * exercise.Percent_Of_1rm) / 100.0;
+				if (target > 0 && target <= 1000)
+				{
+					weight = target;
+					has_weight = true;
+				}
+			}
 			Plan.append(QVariantMap{{"id", exercise.ID},
 			                        {"exerciseId", exercise.Exercise_Id},
 			                        {"title", titles.value(exercise.Exercise_Id, exercise.Exercise_Id)},
@@ -141,8 +159,10 @@ bool Avm_Workout::Build_Plan(const QString &in_user_id, const QString &in_progra
 			                        {"repsMin", exercise.Reps_Min},
 			                        {"repsMax", exercise.Reps_Max},
 			                        {"restSeconds", exercise.Rest_Seconds},
-			                        {"weightKg", exercise.Has_Target_Weight_Kg ? exercise.Target_Weight_Kg : 0},
-			                        {"hasWeight", exercise.Has_Target_Weight_Kg}});
+			                        {"weightKg", weight},
+			                        {"hasWeight", has_weight}});
+		}
+	}
 	QVector<SWorkout_Session> history;
 	QVector<QString> history_ids;
 	QVector<SSet_Log> history_sets;

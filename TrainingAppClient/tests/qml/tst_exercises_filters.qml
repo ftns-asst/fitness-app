@@ -113,7 +113,9 @@ TestCase {
         grid.positionViewAtBeginning();
         const search = findChild(page, "exerciseSearchInput");
         verify(search.visible);
-        verify(search.mapToItem(grid, 0, search.height).y <= 0);
+        const searchBottom = search.mapToItem(grid, 0, search.height).y;
+        const catalogTop = findChild(page, "exerciseCatalogSections").mapToItem(grid, 0, 0).y;
+        verify(searchBottom <= catalogTop);
         catalogStub.equipments = ["barbell", "dumbbell"];
         wait(50);
         verify(search.visible, "загрузка фильтров не должна прятать поиск");
@@ -159,6 +161,8 @@ TestCase {
         const bar = findChild(page, "exerciseSearchBar");
         const search = findChild(page, "exerciseSearchInput");
         const back = findChild(page, "exerciseBackToTop");
+        const gridHeight = grid.height;
+        const gridTop = grid.mapToItem(page, 0, 0).y;
         verify(search.visible);
         verify(!back.visible);
 
@@ -166,10 +170,13 @@ TestCase {
         tryCompare(bar, "height", 0);
         verify(!search.visible);
         verify(!back.visible);
+        compare(grid.height, gridHeight);
+        compare(grid.mapToItem(page, 0, 0).y, gridTop);
         grid.contentY -= 35;
         tryVerify(() => bar.height >= Theme.touchMin);
         verify(search.visible && back.visible);
-        verify(search.mapToItem(grid, 0, search.height).y <= 0);
+        compare(grid.height, gridHeight);
+        compare(grid.mapToItem(page, 0, 0).y, gridTop);
         verify(!page.atCatalogStart);
 
         mouseClick(back);
@@ -179,6 +186,33 @@ TestCase {
         search.forceActiveFocus();
         keyClick(Qt.Key_A);
         tryCompare(catalogStub, "lastQuery", "a");
+    }
+    function test_searchDoesNotInterruptFlick() {
+        page.parent = testCase.Window.window.contentItem;
+        for (let i = 0; i < 50; ++i)
+            emptyList.append({
+                id: "exercise_" + i,
+                title: "Упражнение " + i,
+                photoUrl: ""
+            });
+        waitForRendering(page);
+        const grid = page.pageFlickable;
+        const bar = findChild(page, "exerciseSearchBar");
+        const gridHeight = grid.height;
+
+        grid.flick(0, -1800);
+        tryVerify(() => !page.searchShown && grid.flicking);
+        const down = grid.contentY;
+        tryVerify(() => bar.height === 0 && grid.contentY > down + 20);
+        grid.cancelFlick();
+
+        grid.contentY = grid.originY + 800;
+        grid.flick(0, 1500);
+        tryVerify(() => page.searchShown && grid.flicking);
+        const up = grid.contentY;
+        tryVerify(() => bar.height >= Theme.touchMin && grid.contentY < up - 20);
+        compare(grid.height, gridHeight);
+        grid.cancelFlick();
     }
     function test_sectionsChangeServerSelection() {
         const sections = findChild(page, "exerciseCatalogSections");

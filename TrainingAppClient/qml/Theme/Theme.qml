@@ -122,7 +122,7 @@ QtObject {
     readonly property real shadowOpacity: darkMode ? 0.0 : 0.12
     readonly property color surface: darkMode ? "#171A21" : "#FFFFFF"
     readonly property color surfaceMuted: darkMode ? "#1E222B" : "#F5F5F5"
-    readonly property int tabBarHeight: 60
+    readonly property int tabBarHeight: 66
     readonly property color textMuted: darkMode ? "#6B7280" : "#9CA3AF"
 
     // — Текст (§3.1) —

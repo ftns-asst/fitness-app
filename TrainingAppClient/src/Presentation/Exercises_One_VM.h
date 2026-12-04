@@ -68,6 +68,7 @@ public:
 
 	// QML-мост (§2 CODE_STYLE: имена контракта — lowerCamelCase).
 	Q_INVOKABLE void load(const QString &in_exercise_id);
+	Q_INVOKABLE void loadFromCatalog(const QString &in_exercise_id, const QString &in_name);
 	Q_INVOKABLE void refreshMedia();
 	Q_INVOKABLE void loadVideo();
 	Q_INVOKABLE void reset();
@@ -92,6 +93,7 @@ private:
 
 	AExercises_Repository *Repository_Instance;
 	QString Exercise_Id_Text;
+	QString Catalog_Name_Text;
 	QString Name_Text;
 	QString Description_Text;
 	QString Created_At_Text;

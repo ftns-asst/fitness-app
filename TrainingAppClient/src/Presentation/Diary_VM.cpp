@@ -1,6 +1,7 @@
 ﻿#include "Presentation/Diary_VM.h"
 
 #include <QLoggingCategory>
+#include <QSet>
 #include <algorithm>
 #include <cmath>
 
@@ -55,7 +56,8 @@ Avm_Diary::Avm_Diary(AProgram_Repository *in_programs, ARule_Repository *in_rule
 	                                   << "daysOff");
 	// Строка истории: дата, название дня, состояние и объём (минуты, тоннаж).
 	// Подпись собирает QML — единицы и запятая разделителя зависят от локали.
-	Sessions->Set_Roles(QStringList() << "date"
+	Sessions->Set_Roles(QStringList() << "sessionId"
+	                                  << "date"
 	                                  << "title"
 	                                  << "workoutState"
 	                                  << "minutes"
@@ -398,6 +400,40 @@ QVariantList Avm_Diary::selectedValues() const
 	return Selection.value("values").toList();
 }
 //-------------------------------------------------------------------------------------------------------------
+QVariant Avm_Diary::historyExercises(const QString &in_session_id) const
+{
+	const auto session = std::find_if(Loaded_Sessions.cbegin(), Loaded_Sessions.cend(),
+	                                 [&in_session_id](const SWorkout_Session &in_session)
+	                                 {
+		                                 return in_session.ID == in_session_id &&
+		                                        in_session.State == EWorkout_State::Completed;
+	                                 });
+	QVector<SSet_Log> sets;
+	QVector<QString> exercise_ids;
+	QSet<QString> seen;
+	QHash<QString, QString> titles;
+	QVariantList rows;
+
+	if (in_session_id.isEmpty() || session == Loaded_Sessions.cend() || !Workouts->Load_Sets({in_session_id}, sets))
+		return QVariant();
+
+	for (const SSet_Log &set : sets)
+	{
+		if (!set.Done || set.Exercise_Id.isEmpty() || seen.contains(set.Exercise_Id))
+			continue;
+		seen.insert(set.Exercise_Id);
+		exercise_ids.append(set.Exercise_Id);
+	}
+
+	if (!Programs->Load_Exercise_Titles(exercise_ids, titles))
+		return QVariant();
+
+	for (const QString &exercise_id : exercise_ids)
+		rows.append(QVariantMap{{"exerciseId", exercise_id}, {"title", titles.value(exercise_id)}});
+
+	return QVariant(rows);
+}
+//-------------------------------------------------------------------------------------------------------------
 QString Avm_Diary::selectedNote() const
 {
 	return Selection.value("note").toString();
@@ -529,6 +565,7 @@ void Avm_Diary::Set_Rows(const QVector<SDay_Log> &in_days, const QVector<SDiary_
 		{
 			const SDiary_Value &value = day.Values.at(i);
 			QVariantMap cell(Rule_Row(Loaded_Rules.at(i)));
+			cell.insert("quickValue", AsRule_Engine::Quick_Checkin_Value(Loaded_Rules.at(i)));
 			cell.insert("value", value.Has_Value ? QVariant(value.Value) : QVariant());
 			cell.insert("verdict", To_String(value.Verdict));
 			cell.insert("editable", day.Editable && value.Applicable);
@@ -710,6 +747,7 @@ QVariantMap Avm_Diary::Session_Row(const SWorkout_Session &in_session) const
 			title = day.Title;
 	}
 
+	row.insert("sessionId", in_session.ID);
 	row.insert("date", in_session.Date);
 	// Соло-тренировка вне программы (пустой Program_Id, инвариант 18 §4) — тоже
 	// тренировка: подпись говорит об этом прямо, иначе строка была бы безымянной.

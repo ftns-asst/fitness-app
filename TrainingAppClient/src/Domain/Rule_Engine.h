@@ -56,6 +56,7 @@ public:
 
 	// Вердикт по значению метрики: done, если значение попадает в цель правила.
 	bool Evaluate_Value(const SProgram_Rule &in_rule, double in_value, ECheckin_State &out_state);
+	static double Quick_Checkin_Value(const SProgram_Rule &in_rule);
 
 	// Вердикт по сохранённой отметке: явные skipped/partial сохраняются,
 	// отметка со значением оценивается заново, отметка без значения

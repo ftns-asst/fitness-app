@@ -254,6 +254,23 @@ TestCase {
         compare(findChild(shell, "mainSwipeView").currentItem.programId, "other-tab-program");
     }
 
+    function test_diaryExerciseReturnsToHistory() {
+        shell.openDiary();
+        tryCompare(shell, "stackBusy", false);
+        const diary = findChild(shell, "mainSwipeView").currentItem;
+        diary.showDiarySection(1);
+        diary.exerciseRequested("exercise-from-history", "Жим лёжа");
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof ExerciseDetailPage);
+        compare(shell.topItem.exerciseId, "exercise-from-history");
+        compare(shell.topItem.catalogName, "Жим лёжа");
+        shell.goBack();
+        tryCompare(shell, "stackBusy", false);
+        compare(shell.currentTab, 1);
+        compare(shell.pushedDepth, 1);
+        compare(diary.diarySection, 1);
+    }
+
     // Панель — четыре назначения; профиль вышел из неё.
     function test_tabBarShowsFourSections() {
         const bar = findTabBar(shell);
@@ -386,6 +403,32 @@ TestCase {
 
     // «Назад» проходит по всей цепочке переходов вкладки, а не ведёт сразу
     // в корень: день → редактор → каталог → корень.
+    function test_editFromActiveOverviewKeepsProgramId() {
+        shell.openProgramOverview();
+        tryCompare(shell, "stackBusy", false);
+        const overview = shell.topItem;
+        compare(overview.programId, "");
+        overview.viewModel = {
+            hasProgram: true,
+            isReadOnly: false,
+            state: "active",
+            title: "Активный план",
+            programId: "active-plan-id",
+            weeksTotal: 8,
+            goal: "fitness",
+            startDate: "2026-11-16",
+            week_slots: emptyExercises,
+            reload: function (userId, programId) {}
+        };
+        const edit = findChild(overview, "programEditAction");
+        verify(edit.visible);
+        mouseClick(edit);
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof ProgramEditPage);
+        compare(shell.topItem.programId, "active-plan-id");
+        verify(shell.topItem.editing);
+    }
+
     function test_backWalksThroughChain() {
         shell.showTab(1);
         shell.openProgramOverview();
@@ -455,7 +498,30 @@ TestCase {
         verify(shell.topItem instanceof ProgramOverviewPage, "восстанавливается обзор, а не закрытая форма создания");
     }
 
-    function test_programsTabSwitchesBetweenMyProgramsTemplatesAndCatalog() {
+    function test_readyPlanExerciseReturnsToSelectedWeek() {
+        shell.showTab(2);
+        tryCompare(shell, "stackBusy", false);
+        shell.openDefaultPlan("ready-plan");
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof DefaultProgramDetailPage);
+        shell.topItem.week = 3;
+        shell.topItem.exerciseRequested("exercise-from-plan", "Press");
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof ExerciseDetailPage);
+        compare(shell.topItem.exerciseId, "exercise-from-plan");
+        compare(shell.topItem.catalogName, "Press");
+        shell.showTab(0);
+        tryCompare(shell, "stackBusy", false);
+        shell.showTab(2);
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof ExerciseDetailPage);
+        shell.goBack();
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof DefaultProgramDetailPage);
+        compare(shell.topItem.week, 3);
+    }
+
+    function test_programsTabSwitchesBetweenMineAndReadyPlans() {
         shell.showTab(2);
         tryCompare(shell, "stackBusy", false);
         compare(shell.currentTab, 2);
@@ -463,10 +529,27 @@ TestCase {
         const segments = findChild(shell, "programsSegments");
 
         verify(segments !== null);
-        compare(segments.items.length, 3);
-        segments.selected(2);
-        compare(segments.currentIndex, 2);
+        compare(segments.items.length, 2);
+        segments.selected(1);
+        compare(segments.currentIndex, 1);
         compare(shell.pushedDepth, 1);
+        findChild(shell, "psmfProgramEntry").openRequested("");
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof PsmfProgramPage);
+        const preview = shell.topItem;
+        preview.templateUserId = "test-user";
+        preview.templateVM = {
+            programId: "psmf-draft",
+            createPsmfDraft: (userId, startDate) => userId === "test-user" && startDate.length === 10
+        };
+        findChild(preview, "psmfCreateDraftButton").clicked();
+        tryCompare(shell, "stackBusy", false);
+        verify(shell.topItem instanceof ProgramEditPage);
+        compare(shell.topItem.programId, "psmf-draft");
+        compare(shell.pushedDepth, 2);
+        shell.goBack();
+        tryCompare(shell, "stackBusy", false);
+        compare(segments.currentIndex, 1);
         segments.selected(0);
         compare(segments.currentIndex, 0);
     }

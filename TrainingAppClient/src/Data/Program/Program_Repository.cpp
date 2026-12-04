@@ -726,12 +726,15 @@ int AProgram_Repository::Unconfirmed_Server_Creates(const QString &in_account)
 	return query.exec() && query.next() ? query.value(0).toInt() : 0;
 }
 //-------------------------------------------------------------------------------------------------------------
-bool AProgram_Repository::Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision)
+bool AProgram_Repository::Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision,
+                                               const QJsonObject &in_snapshot)
 {
 	QSqlQuery query(Connection());
-	query.prepare("UPDATE program_server_links SET synced_revision = MAX(synced_revision, ?) "
+	query.prepare("UPDATE program_server_links SET synced_revision = MAX(synced_revision, ?), "
+	              "server_snapshot = COALESCE(?, server_snapshot) "
 	              "WHERE local_id = ? AND account_id = ? AND server_id IS NOT NULL");
 	query.addBindValue(in_revision);
+	query.addBindValue(in_snapshot.isEmpty() ? QVariant() : QJsonDocument(in_snapshot).toJson(QJsonDocument::Compact));
 	query.addBindValue(in_local_id);
 	query.addBindValue(in_account);
 	return query.exec() && query.numRowsAffected() == 1;
@@ -785,6 +788,278 @@ bool AProgram_Repository::Save_Server_Catalog(const QString &in_account, const Q
 	query.addBindValue(in_account);
 	query.addBindValue(QJsonDocument(QJsonArray::fromVariantList(in_programs)).toJson(QJsonDocument::Compact));
 	return query.exec();
+}
+//-------------------------------------------------------------------------------------------------------------
+QString AProgram_Repository::Local_Program_For_Server(const QString &in_account, const QString &in_server_id)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT local_id FROM program_server_links WHERE account_id = ? AND server_id = ?");
+	query.addBindValue(in_account);
+	query.addBindValue(in_server_id);
+	return query.exec() && query.next() ? query.value(0).toString() : QString();
+}
+//-------------------------------------------------------------------------------------------------------------
+QJsonObject AProgram_Repository::Server_Program_Snapshot(const QString &in_local_id)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT COALESCE(l.server_snapshot, p.copied_week_plan) FROM programs p "
+	              "LEFT JOIN program_server_links l ON l.local_id = p.id WHERE p.id = ?");
+	query.addBindValue(in_local_id);
+	return query.exec() && query.next() ? QJsonDocument::fromJson(query.value(0).toByteArray()).object()
+	                                    : QJsonObject();
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Save_Server_Records(const QString &in_account, const QJsonObject &in_records)
+{
+	QSqlQuery query(Connection());
+	query.prepare("INSERT INTO program_server_records(account_id, records_json) VALUES(?, ?) "
+	              "ON CONFLICT(account_id) DO UPDATE SET records_json = excluded.records_json");
+	query.addBindValue(in_account);
+	query.addBindValue(QJsonDocument(in_records).toJson(QJsonDocument::Compact));
+	return query.exec();
+}
+//-------------------------------------------------------------------------------------------------------------
+QJsonObject AProgram_Repository::Load_Server_Records(const QString &in_local_id)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT r.records_json FROM program_server_links l JOIN program_server_records r "
+	              "ON r.account_id = l.account_id WHERE l.local_id = ?");
+	query.addBindValue(in_local_id);
+	return query.exec() && query.next() ? QJsonDocument::fromJson(query.value(0).toByteArray()).object()
+	                                    : QJsonObject();
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Should_Pull_Server_Program(const QString &in_account, const QString &in_server_id,
+                                                     const QString &in_updated_at)
+{
+	QSqlQuery query(Connection());
+	query.prepare("SELECT p.revision = l.synced_revision, l.server_snapshot FROM program_server_links l "
+	              "JOIN programs p ON p.id = l.local_id WHERE l.account_id = ? AND l.server_id = ?");
+	query.addBindValue(in_account);
+	query.addBindValue(in_server_id);
+	if (!query.exec())
+		return false;
+	if (!query.next())
+		return !Pending_Server_Deletions(in_account).contains(in_server_id);
+	if (!query.value(0).toBool() || in_updated_at.isEmpty())
+		return false;
+	const QJsonObject snapshot = QJsonDocument::fromJson(query.value(1).toByteArray()).object();
+	const QDateTime previous = QDateTime::fromString(snapshot.value("updated_at").toString(), Qt::ISODate);
+	const QDateTime incoming = QDateTime::fromString(in_updated_at, Qt::ISODate);
+	return incoming.isValid() && (!previous.isValid() || previous < incoming);
+}
+//-------------------------------------------------------------------------------------------------------------
+SDay_Exercise AProgram_Repository::Decode_Server_Exercise(const QJsonObject &in_row, const QString &in_day_id,
+                                                          int in_order)
+{
+	SDay_Exercise exercise;
+	exercise.Program_Day_Id = in_day_id;
+	exercise.Exercise_Id = QUuid(in_row.value("exercise_id").toString()).toString(QUuid::WithoutBraces);
+	exercise.Order_Index = in_order;
+	exercise.Sets = in_row.value("sets").toInt();
+	exercise.Reps_Min = in_row.value("target_reps").toInt();
+	exercise.Reps_Max = exercise.Reps_Min;
+	exercise.Rest_Seconds = in_row.value("rest_seconds").toInt(90);
+	if (in_row.value("target_weight_kg").isDouble())
+	{
+		exercise.Weight_Mode = EWeight_Mode::Fixed;
+		exercise.Has_Target_Weight_Kg = true;
+		exercise.Target_Weight_Kg = in_row.value("target_weight_kg").toDouble();
+	}
+	else if (in_row.value("target_percent_1rm").isDouble())
+	{
+		exercise.Weight_Mode = EWeight_Mode::PercentOf1RM;
+		exercise.Has_Percent_Of_1rm = true;
+		exercise.Percent_Of_1rm = in_row.value("target_percent_1rm").toDouble();
+	}
+	return exercise;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Load_Server_Week_Exercises(const QString &in_local_id, const QDate &in_start,
+                                                     const QDate &in_date, const QString &in_day_id,
+                                                     QVector<SDay_Exercise> &out_exercises)
+{
+	if (!in_start.isValid() || !in_date.isValid() || in_date < in_start)
+		return false;
+	const int week_index = int(in_start.daysTo(in_date) / 7);
+	if (week_index == 0)
+		return false;
+	const QJsonObject snapshot = Server_Program_Snapshot(in_local_id);
+	if (!snapshot.value("distinct_weeks").toBool())
+		return false;
+	const QJsonArray weeks = snapshot.value("weeks").toArray();
+	for (qsizetype index = 0; index < weeks.size(); ++index)
+	{
+		const QJsonObject week = weeks.at(index).toObject();
+		if (week.value("week_number").toInt(int(index) + 1) != week_index + 1)
+			continue;
+		for (const QJsonValue &day_value : week.value("days").toArray())
+		{
+			const QJsonObject day = day_value.toObject();
+			if (day.value("day_of_week").toInt() != in_date.dayOfWeek())
+				continue;
+			out_exercises.clear();
+			for (const QJsonValue &value : day.value("exercises").toArray())
+			{
+				const int order = int(out_exercises.size());
+				SDay_Exercise exercise = Decode_Server_Exercise(value.toObject(), in_day_id, order);
+				const QByteArray key =
+				    QString("%1/%2/%3").arg(week_index).arg(order).arg(exercise.Exercise_Id).toUtf8();
+				exercise.ID = QUuid::createUuidV5(QUuid(in_day_id), key).toString(QUuid::WithoutBraces);
+				out_exercises.append(exercise);
+			}
+			return true;
+		}
+		break;
+	}
+	return false;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Cache_Server_Exercise_Titles(const QJsonObject &in_snapshot)
+{
+	QSqlQuery query(Connection());
+	query.prepare("INSERT OR IGNORE INTO exercises(id, title, muscle_group, equipment, created_at) "
+	              "VALUES(?, ?, 'other', '', ?)");
+	const QString now = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+	QHash<QString, QString> titles;
+	for (const QJsonValue &week : in_snapshot.value("weeks").toArray())
+		for (const QJsonValue &day : week.toObject().value("days").toArray())
+			for (const QJsonValue &value : day.toObject().value("exercises").toArray())
+			{
+				const QJsonObject row = value.toObject();
+				const QString name = row.value("exercise_name").toString();
+				const QUuid id(row.value("exercise_id").toString());
+				if (!id.isNull())
+					titles.insert(id.toString(QUuid::WithoutBraces), name.isEmpty() ? tr("Упражнение") : name);
+			}
+	for (auto it = titles.cbegin(); it != titles.cend(); ++it)
+	{
+		query.bindValue(0, it.key());
+		query.bindValue(1, it.value());
+		query.bindValue(2, now);
+		if (!query.exec())
+			return false;
+	}
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Import_Server_Program(const SProgram &in_program, const QVector<SProgram_Day> &in_days,
+                                                const QVector<SDay_Exercise> &in_exercises,
+                                                const QVector<SWeek_Slot> &in_slots, const QString &in_account,
+                                                const QJsonObject &in_snapshot)
+{
+	if (!Connection().transaction())
+		return false;
+
+	SProgram draft = in_program;
+	draft.State = EProgram_State::Draft;
+	if (!Cache_Server_Exercise_Titles(in_snapshot) ||
+	    !Insert_Program_Full_Internal(draft, {}, in_days, in_exercises, in_slots, false))
+	{
+		Connection().rollback();
+		return false;
+	}
+	QSqlQuery query(Connection());
+	if (in_program.Sync_State == ESync_State::Synced)
+	{
+		query.prepare("UPDATE programs SET state = ?, paused_on = ?, sync_state = 'synced' WHERE id = ?");
+		query.addBindValue(To_String(in_program.State));
+		query.addBindValue(in_program.State == EProgram_State::Paused ? QDate::currentDate().toString(Qt::ISODate)
+		                                                              : QVariant());
+		query.addBindValue(in_program.ID);
+		if (!query.exec())
+		{
+			Connection().rollback();
+			return false;
+		}
+	}
+
+	query.prepare("INSERT INTO program_server_links(local_id, account_id, server_id, synced_revision, server_snapshot) "
+	              "VALUES(?, ?, ?, ?, ?)");
+	query.addBindValue(in_program.ID);
+	query.addBindValue(in_account);
+	query.addBindValue(in_snapshot.value("id").toString());
+	query.addBindValue(in_program.Revision);
+	query.addBindValue(QJsonDocument(in_snapshot).toJson(QJsonDocument::Compact));
+	if (!query.exec() || !Commit_Program_Change())
+	{
+		Connection().rollback();
+		return false;
+	}
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Merge_Server_Program(const SProgram &in_program, const QVector<SProgram_Day> &in_days,
+                                               const QVector<SDay_Exercise> &in_exercises,
+                                               const QVector<SWeek_Slot> &in_slots, const QString &in_account,
+                                               const QJsonObject &in_snapshot, bool in_structure_changed)
+{
+	const QString server_id = in_snapshot.value("id").toString();
+	if (!Should_Pull_Server_Program(in_account, server_id, in_snapshot.value("updated_at").toString()) ||
+	    !Validate_Structure(in_program.Schedule_Kind, in_days, in_exercises, in_slots) || !Connection().transaction())
+		return false;
+
+	const QString old_structure = in_structure_changed ? Build_Structure_Snapshot(in_program.ID) : QString();
+	bool saved = Cache_Server_Exercise_Titles(in_snapshot);
+	if (saved && in_structure_changed)
+	{
+		QVector<SProgram_Day> old_days;
+		QVector<SDay_Exercise> old_exercises;
+		saved = Require_Snapshot(old_structure, "структуры") && Load_Days(in_program.ID, old_days) &&
+		        Load_Day_Exercises_By_Days(old_days, old_exercises);
+		QSet<QString> day_ids;
+		for (const SProgram_Day &day : in_days)
+			day_ids.insert(day.ID);
+		QSet<QString> exercise_ids;
+		for (const SDay_Exercise &exercise : in_exercises)
+			exercise_ids.insert(exercise.ID);
+
+		QSqlQuery schedule(Connection());
+		schedule.prepare("DELETE FROM program_schedule WHERE program_id = ?");
+		schedule.addBindValue(in_program.ID);
+		QSqlQuery days(Connection());
+		days.prepare("DELETE FROM program_days WHERE id = ?");
+		for (const SProgram_Day &day : old_days)
+		{
+			if (!saved || day_ids.contains(day.ID))
+				continue;
+			days.bindValue(0, day.ID);
+			saved = days.exec();
+		}
+		QSqlQuery exercises(Connection());
+		exercises.prepare("DELETE FROM program_day_exercises WHERE id = ?");
+		for (const SDay_Exercise &exercise : old_exercises)
+		{
+			if (!saved || exercise_ids.contains(exercise.ID) || !day_ids.contains(exercise.Program_Day_Id))
+				continue;
+			exercises.bindValue(0, exercise.ID);
+			saved = exercises.exec();
+		}
+		saved = saved && schedule.exec() && Insert_Days_Internal(in_program.ID, in_days, true) &&
+		        Insert_Day_Exercises_Internal(in_exercises, true) && Insert_Slots_Internal(in_program.ID, in_slots);
+	}
+
+	QSqlQuery query(Connection());
+	query.prepare("UPDATE programs SET title = ?, goal = ?, level = ?, weeks_total = ?, end_date_generated = ?, "
+	              "revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?");
+	query.addBindValue(in_program.Title);
+	query.addBindValue(To_String(in_program.Goal));
+	query.addBindValue(To_String(in_program.Level));
+	query.addBindValue(in_program.Term.Weeks_Total);
+	query.addBindValue(Text_Column(in_program.Term.Compute_End_Date()));
+	query.addBindValue(in_program.Updated_At);
+	query.addBindValue(in_program.ID);
+	query.addBindValue(in_program.Revision);
+	const int revision = in_program.Revision + 1;
+	if (!saved || !query.exec() || query.numRowsAffected() != 1 ||
+	    !Write_Revision_Row(in_program.ID, revision, ERevision_Reason::ExercisePlan, "Обновление программы",
+	                        old_structure) ||
+	    !Mark_Server_Revision(in_program.ID, in_account, revision, in_snapshot) || !Commit_Program_Change())
+	{
+		Connection().rollback();
+		return false;
+	}
+	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
 bool AProgram_Repository::Commit_Program_Change()
@@ -1101,15 +1376,19 @@ bool AProgram_Repository::Insert_Targets_Internal(const QString &in_program_id, 
 	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
-bool AProgram_Repository::Insert_Days_Internal(const QString &in_program_id, const QVector<SProgram_Day> &in_days)
+bool AProgram_Repository::Insert_Days_Internal(const QString &in_program_id, const QVector<SProgram_Day> &in_days,
+                                               bool in_update)
 {
 	QSqlQuery query(Connection());
 
 	if (in_days.isEmpty())
 		return true;
 
-	query.prepare("INSERT INTO program_days(id, program_id, title, kind, focus, estimated_minutes, order_index, "
-	              "source_day_id, note) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)");
+	QString sql = "INSERT INTO program_days(id, program_id, title, kind, focus, estimated_minutes, order_index, "
+	              "source_day_id, note) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	if (in_update)
+		sql += " ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, order_index = excluded.order_index";
+	query.prepare(sql);
 
 	for (int i = 0; i < in_days.size(); ++i)
 	{
@@ -1133,17 +1412,23 @@ bool AProgram_Repository::Insert_Days_Internal(const QString &in_program_id, con
 	return true;
 }
 //-------------------------------------------------------------------------------------------------------------
-bool AProgram_Repository::Insert_Day_Exercises_Internal(const QVector<SDay_Exercise> &in_exercises)
+bool AProgram_Repository::Insert_Day_Exercises_Internal(const QVector<SDay_Exercise> &in_exercises, bool in_update)
 {
 	QSqlQuery query(Connection());
 
 	if (in_exercises.isEmpty())
 		return true;
 
-	query.prepare("INSERT INTO program_day_exercises(id, program_day_id, exercise_id, order_index, sets, reps_min, "
+	QString sql = "INSERT INTO program_day_exercises(id, program_day_id, exercise_id, order_index, sets, reps_min, "
 	              "reps_max, weight_mode, target_weight_kg, percent_of_1rm, rpe_target, rest_seconds, tempo, "
 	              "superset_group, warmup_sets, progression_json, substitution_ids, is_optional, note) "
-	              "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+	              "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+	if (in_update)
+		sql += " ON CONFLICT(id) DO UPDATE SET order_index = excluded.order_index, sets = excluded.sets, "
+		       "reps_min = excluded.reps_min, reps_max = excluded.reps_max, weight_mode = excluded.weight_mode, "
+		       "target_weight_kg = excluded.target_weight_kg, percent_of_1rm = excluded.percent_of_1rm, "
+		       "rest_seconds = excluded.rest_seconds";
+	query.prepare(sql);
 
 	for (int i = 0; i < in_exercises.size(); ++i)
 	{
@@ -2093,13 +2378,106 @@ bool AProgram_Repository::Insert_Template_Draft(const QString &in_user_id, const
 	    (in_draft.Has_Initial_Measurement && (in_draft.Initial_Measurement.User_Id != in_user_id ||
 	                                          in_draft.Initial_Measurement.Date != in_draft.Program.Term.Start_Date)))
 		return Set_Last_Error("Некорректный владелец или состояние шаблона");
+	return Insert_Program_Draft(in_draft, true);
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Copy_Program(const QString &in_user_id, const QString &in_program_id, QString &out_id)
+{
+	out_id.clear();
+	SProgram_Template_Draft draft;
+	SProgram &program = draft.Program;
+	if (!Load_Program_Full(in_program_id, program, draft.Targets, draft.Days, draft.Exercises, draft.Slots))
+		return false;
+	if (in_user_id.isEmpty() || program.User_Id != in_user_id)
+		return Set_Last_Error("Программа недоступна");
+
+	ARule_Repository rules(Database_Instance);
+	if (!rules.Load_Rules(in_program_id, draft.Rules))
+		return Set_Last_Error(rules.Get_Last_Error());
+	if (!Get_Measurement_Interval(in_program_id, draft.Measurement_Interval_Days))
+		return false;
+
+	const QDate source_start = QDate::fromString(program.Term.Start_Date, Qt::ISODate);
+	const QDate start = QDate::currentDate();
+	const auto shift_date = [source_start, start](const QString &in_date)
+	{
+		const QDate date = QDate::fromString(in_date, Qt::ISODate);
+		return source_start.isValid() && date.isValid() ? start.addDays(source_start.daysTo(date)).toString(Qt::ISODate)
+		                                                : QString();
+	};
+	const auto new_id = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+
+	program.ID = new_id();
+	program.Title = tr("%1 (копия)").arg(program.Title.left(247));
+	program.Source_Kind = EProgram_Source_Kind::Copy;
+	program.Source_Template_Id.clear();
+	program.State = EProgram_State::Draft;
+	program.Revision = 1;
+	program.Term.Start_Date = start.toString(Qt::ISODate);
+	program.Term.Extended_Weeks = 0;
+	program.Paused_Days = 0;
+	program.Paused_On.clear();
+	program.Actual_Start_Date.clear();
+	program.Created_At.clear();
+	program.Updated_At.clear();
+	program.Sync_State = ESync_State::Local;
+
+	for (SGoal_Target &target : draft.Targets)
+	{
+		target.ID = new_id();
+		target.Program_Id = program.ID;
+		target.Start_Value = -1;
+		target.Has_Start_Value = false;
+		target.Target_Date = shift_date(target.Target_Date);
+		target.State = EGoal_Target_State::Active;
+	}
+	QHash<QString, QString> day_ids;
+	for (SProgram_Day &day : draft.Days)
+	{
+		day_ids.insert(day.ID, new_id());
+		day.ID = day_ids.value(day.ID);
+		day.Program_Id = program.ID;
+	}
+	for (SDay_Exercise &exercise : draft.Exercises)
+	{
+		exercise.ID = new_id();
+		exercise.Program_Day_Id = day_ids.value(exercise.Program_Day_Id);
+	}
+	for (SWeek_Slot &slot : draft.Slots)
+	{
+		slot.ID = new_id();
+		slot.Program_Id = program.ID;
+		slot.Program_Day_Id = day_ids.value(slot.Program_Day_Id);
+	}
+	for (SProgram_Rule &rule : draft.Rules)
+	{
+		rule.ID = new_id();
+		rule.Program_Id = program.ID;
+		rule.Active_From = shift_date(rule.Active_From);
+		rule.Active_To = shift_date(rule.Active_To);
+	}
+
+	const QJsonObject source = Server_Program_Snapshot(in_program_id);
+	const QJsonObject weeks = source.value("distinct_weeks").toBool()
+	                              ? QJsonObject{{"weeks", source.value("weeks")}, {"distinct_weeks", true}}
+	                              : QJsonObject();
+	if (!Insert_Program_Draft(draft, false, weeks))
+		return false;
+	out_id = program.ID;
+	return true;
+}
+//-------------------------------------------------------------------------------------------------------------
+bool AProgram_Repository::Insert_Program_Draft(const SProgram_Template_Draft &in_draft, bool in_seed_exercises,
+                                               const QJsonObject &in_week_plan)
+{
 	ARule_Repository rules(Database_Instance);
 	AMeasurement_Repository measurements(Database_Instance);
 	if (!rules.Validate_Rules(in_draft.Rules))
 		return Set_Last_Error("Некорректные правила шаблона");
 	if (!Connection().transaction())
 		return Set_Last_Error("Не удалось начать создание шаблона");
-	const QVector<SExercises_Item> catalog = AExercises_Repository::Base_Exercises();
+	const QVector<SExercises_Item> catalog =
+	    in_seed_exercises ? AExercises_Repository::Base_Exercises() : QVector<SExercises_Item>();
 	for (const SExercises_Item &item : catalog)
 	{
 		QSqlQuery exercise(Connection());
@@ -2124,6 +2502,16 @@ bool AProgram_Repository::Insert_Template_Draft(const QString &in_user_id, const
 	}
 	if (saved)
 		saved = Set_Measurement_Interval(in_draft.Program.ID, in_draft.Measurement_Interval_Days);
+	if (saved && !in_week_plan.isEmpty())
+	{
+		QSqlQuery query(Connection());
+		query.prepare("UPDATE programs SET copied_week_plan = ? WHERE id = ?");
+		query.addBindValue(QJsonDocument(in_week_plan).toJson(QJsonDocument::Compact));
+		query.addBindValue(in_draft.Program.ID);
+		saved = query.exec();
+		if (!saved)
+			Set_Last_Error(query.lastError().text());
+	}
 	if (saved && in_draft.Has_Initial_Measurement && !measurements.Save_Measurement(in_draft.Initial_Measurement))
 	{
 		Set_Last_Error(measurements.Get_Last_Error());

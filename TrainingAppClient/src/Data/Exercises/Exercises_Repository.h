@@ -41,13 +41,10 @@ public:
 	int Update_Exercise(const QString &in_id, const QString &in_name, bool in_is_public, const QString &in_description,
 	                    const QStringList &in_muscle_groups, const QStringList &in_equipments);
 	int Delete_Exercise(const QString &in_id);
-	// Загрузка публичного набора (для проверки is_public своего упражнения —
-	// в ответе API поле отсутствует, docs/03, §3.9).
-	int Load_Public_List();
 	// Детальное упражнение (спринт U6, docs/03, §3.9): приватный GET
 	// /exercises/{id}. 403 — чужое, 404 — не найдено; transport-сбой отдаёт
 	// кэш с маркером from_cache, детальная карточка обязана открываться офлайн.
-	int Load_One(const QString &in_id);
+	int Load_One(const QString &in_id, const QString &in_catalog_name = {});
 
 	// Офлайн-чтение кэша: true — строки прочитаны (пустой кэш тоже true).
 	bool Load_Cached_List(QVector<SExercises_Item> &out_items);
@@ -136,8 +133,6 @@ signals:
 	void createFinished(int requestId, const SExercises_Item &item, const AApi_Error &error);
 	void updateFinished(int requestId, const SExercises_Item &item, const AApi_Error &error);
 	void deleteFinished(int requestId, const AApi_Error &error);
-	void publicListFinished(int requestId, const QVector<SExercises_Item> &items, bool from_cache,
-	                        const AApi_Error &error);
 	// Детальная карточка (U6): exerciseId дублируется отдельно — в ошибочных
 	// ответах (403/404) item пуст, а вызывающий должен знать, к чему отказ.
 	void oneFinished(int requestId, const QString &exerciseId, const SExercises_Item &item, bool from_cache,
@@ -150,27 +145,18 @@ private slots:
 	void on_Create_Finished(int in_request_id, const SExercises_Item &in_item, const AApi_Error &in_error);
 	void on_Update_Finished(int in_request_id, const SExercises_Item &in_item, const AApi_Error &in_error);
 	void on_Delete_Finished(int in_request_id, const AApi_Error &in_error);
-	void on_Public_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items,
-	                             const AApi_Error &in_error);
 	void on_One_Finished(int in_request_id, const SExercises_Item &in_item, const AApi_Error &in_error);
 
 private:
-	// EPending_Kind::List — каталог; EPending_Kind::Public_List — запрос публичного набора
-	// (is_public-проверка редактора): listFinished слушают два обработчика,
-	// род различает их по идентификатору запроса.
 	enum class EPending_Kind : unsigned char
 	{
 		List,
-		Public_List,
+		One_From_List,
 		One,
 		Max
 	};
 	struct SPending_Call
 	{
-		// EPending_Kind::List — каталог; EPending_Kind::Public_List — запрос публичного набора
-		// (is_public-проверка редактора): сигналы listFinished слушают оба
-		// обработчика, род различает их по идентификатору. EPending_Kind::One хранит
-		// запрошенный id: в ошибочном ответе (403/404) item пуст.
 		EPending_Kind Kind = EPending_Kind::List;
 		QString Exercise_Id;
 	};

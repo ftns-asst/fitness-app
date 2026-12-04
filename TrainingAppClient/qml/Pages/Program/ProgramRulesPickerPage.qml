@@ -435,19 +435,19 @@ PageScaffold {
             value: ""
         },
         {
-            title: qsTr("Питание"),
+            title: RuleTexts.categoryTitle("nutrition"),
             value: "nutrition"
         },
         {
-            title: qsTr("Активность"),
+            title: RuleTexts.categoryTitle("lifestyle"),
             value: "lifestyle"
         },
         {
-            title: qsTr("Восстановление"),
+            title: RuleTexts.categoryTitle("recovery"),
             value: "recovery"
         },
         {
-            title: qsTr("Тренировки"),
+            title: RuleTexts.categoryTitle("training"),
             value: "training"
         }
     ]
@@ -476,32 +476,6 @@ PageScaffold {
     // осталось бы нулём навсегда — ровно то же правило, что у групп правил на
     // экране отметок (см. ProgramRulesPage.ruleGroups).
     readonly property int chosenCount: page.hasViewModel ? page.viewModel.rules.count : 0
-
-    // Категория по ключу модели ("nutrition", "lifestyle", …). Словарь один на
-    // фильтр, витрину и список выбранного: категория, названная в трёх местах
-    // по-разному, читается как три разные категории.
-    function categoryTitle(key) {
-        for (let i = 0; i < page.categoryOptions.length; ++i) {
-            if (page.categoryOptions[i].value === key)
-                return page.categoryOptions[i].title;
-        }
-
-        return key;
-    }
-
-    // Цвет точки категории — как в макете (`.cat`): питание — акцент, активность —
-    // positive, восстановление — warning, тренировки — negative. «Другое» и
-    // «техника» своего смысла в палитре не имеют и получают нейтральный тон.
-    function categoryColor(key) {
-        const colors = {
-            lifestyle: Theme.positive,
-            nutrition: Theme.accent,
-            recovery: Theme.warning,
-            training: Theme.negative
-        };
-
-        return colors[key] !== undefined ? colors[key] : Theme.textMuted;
-    }
 
     signal backRequested
 
@@ -558,8 +532,8 @@ PageScaffold {
                     delegate: RulePresetTile {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        categoryColor: page.categoryColor(model.category)
-                        categoryTitle: page.categoryTitle(model.category)
+                        categoryColor: RuleTexts.categoryColor(model.category)
+                        categoryTitle: RuleTexts.categoryTitle(model.category)
                         isAdded: model.isAdded
                         title: model.title
 
@@ -914,60 +888,19 @@ PageScaffold {
             // здесь, обязано быть видно и там же, иначе его нечем было бы исправить.
             model: page.hasViewModel ? page.viewModel.rules : []
 
-            // Название и категория вместо `displayText`: подпись цели собирается в
-            // машинных единицах («≥ 140 g»), а правило узнаётся по названию —
-            // «Белок 140 г», и категория рядом говорит, о чём оно.
-            delegate: AppCard {
-                id: chosenRule
-
-                required property string category
+            delegate: SelectedRuleCard {
+                required property var model
                 required property int index
-                required property string title
-
-                borderColor: Theme.borderSubtle
                 width: parent.width
-
-                RowLayout {
-                    width: parent.width
-                    spacing: Spacing.itemGap
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        spacing: 2
-
-                        Label {
-                            Layout.fillWidth: true
-                            color: Theme.textPrimary
-                            font: Typography.bodyStrong
-                            text: chosenRule.title
-                            wrapMode: Text.WordWrap
-                        }
-                        Row {
-                            spacing: 5
-
-                            Rectangle {
-                                anchors.verticalCenter: parent.verticalCenter
-                                color: page.categoryColor(chosenRule.category)
-                                height: 8
-                                radius: 4
-                                width: 8
-                            }
-                            Label {
-                                color: Theme.textMuted
-                                font: Typography.caption
-                                text: page.categoryTitle(chosenRule.category)
-                            }
-                        }
-                    }
-                    AppButton {
-                        Layout.minimumWidth: 0
-                        onClicked: page.viewModel.removeRule(chosenRule.index)
-                        padding: Spacing.itemGap
-                        text: qsTr("Убрать")
-                        variant: AppButton.Secondary
-                    }
+                title: model.title
+                category: model.category
+                detail: RuleTexts.goalText(model)
+                targetRule: model
+                onTargetSaved: (ruleId, value) => {
+                    if (!page.viewModel.setRuleTarget(ruleId, value))
+                        Demo.notify(qsTr("Не удалось изменить норму"));
                 }
+                onRemoveRequested: page.viewModel.removeRule(index)
             }
         }
         // Правила необязательны (canCreate их не требует), поэтому пустота здесь —

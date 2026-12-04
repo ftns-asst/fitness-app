@@ -7,6 +7,8 @@
 #include <QDateTime>
 #include <QLoggingCategory>
 
+#include <limits>
+
 Q_LOGGING_CATEGORY(MACRO_VM_Log, "trainingapp.macro.vm")
 
 //-------------------------------------------------------------------------------------------------------------
@@ -26,9 +28,18 @@ bool Avm_Macro::load(const QString &in_user_id)
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Macro::calculate(const QString &in_user_id, double in_weight_kg, double in_height_cm, bool in_is_female,
-                          const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal)
+                          const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal,
+                          const QVariant &in_goal_percent, int in_age)
 {
-	return Calculate(in_user_id, in_weight_kg, in_height_cm, in_is_female, in_birth_date, in_activity_level, in_goal);
+	std::optional<double> percent;
+	if (in_goal_percent.isValid())
+	{
+		bool is_number = false;
+		const double value = in_goal_percent.toDouble(&is_number);
+		percent = is_number && !in_goal_percent.isNull() ? value : std::numeric_limits<double>::quiet_NaN();
+	}
+	return Calculate(in_user_id, in_weight_kg, in_height_cm, in_is_female, in_birth_date, in_activity_level, in_goal,
+	                 percent, in_age);
 }
 //-------------------------------------------------------------------------------------------------------------
 QStringList Avm_Macro::activityLevels() const
@@ -90,33 +101,23 @@ bool Avm_Macro::Load(const QString &in_user_id)
 	if (Users_Repository_Instance != 0)
 		Users_Repository_Instance->Load_Macro_Params(in_user_id, Birth_Date_Text, Activity_Level_Text);
 
-	// Пол берётся из кэша профиля (user_cache + profile_cache): BMR мужчины и
-	// женщины при одинаковых параметрах различается, поэтому эвристика «по
-	// умолчанию мужской» или повторный вопрос на экране дали бы другой
-	// результат расчёта. Профиль из кэша — единственный источник, доступный
-	// офлайн; пустой профиль (или его отсутствие) оставляет ручной
-	// переключатель.
+	Height_Value = 0;
+	Weight_Value = 0;
+	Profile_Age_Value = 0;
+	Female_Value = false;
+	Has_Gender_Value = false;
 	if (Users_Repository_Instance != 0)
 	{
 		SUsers_User user;
 
-		if (Users_Repository_Instance->Get_Cached_User(in_user_id, user) && user.Has_Profile &&
-		    !user.Profile.Gender.isEmpty())
+		if (Users_Repository_Instance->Get_Cached_User(in_user_id, user) && user.Has_Profile)
 		{
+			Height_Value = user.Profile.Height_Cm;
+			Weight_Value = user.Profile.Weight_Kg;
+			Profile_Age_Value = qMax(0, user.Profile.Age);
+			Has_Gender_Value = user.Profile.Gender == "female" || user.Profile.Gender == "male";
 			Female_Value = user.Profile.Gender == QLatin1String("female");
-			Has_Gender_Value = true;
 		}
-		else
-		{
-			// Пустого профиля нет: переключатель остаётся ручным и выключен.
-			Female_Value = false;
-			Has_Gender_Value = false;
-		}
-	}
-	else
-	{
-		Female_Value = false;
-		Has_Gender_Value = false;
 	}
 
 	// Сохранённый результат подставляется сразу: человек возвращается на экран,
@@ -127,21 +128,13 @@ bool Avm_Macro::Load(const QString &in_user_id)
 	if (Users_Repository_Instance != 0)
 		Users_Repository_Instance->Load_Macro_Result(in_user_id, Result, Calculated_At_Text);
 
-	Height_Value = 0;
-	Has_Height_Value = false;
-	Weight_Value = 0;
-	Has_Weight_Value = false;
+	Goal_Text = Result.Goal;
 
-	// Вес и рост берутся из последнего замера: спрашивать их отдельно значило бы
-	// завести второй источник правды о том же весе.
-	if (Measurement_Repository_Instance != 0 && Measurement_Repository_Instance->Load_Latest(in_user_id, measurement))
-	{
-		if (measurement.Has_Weight_Kg)
-		{
-			Weight_Value = measurement.Weight_Kg;
-			Has_Weight_Value = true;
-		}
-	}
+	if (Weight_Value <= 0 && Measurement_Repository_Instance != 0 &&
+	    Measurement_Repository_Instance->Load_Latest(in_user_id, measurement) && measurement.Has_Weight_Kg)
+		Weight_Value = measurement.Weight_Kg;
+	Has_Weight_Value = Weight_Value > 0;
+	Has_Height_Value = Height_Value > 0;
 
 	emit changed();
 
@@ -159,7 +152,8 @@ double Avm_Macro::Resolve_Weight(double in_weight_kg) const
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Macro::Calculate(const QString &in_user_id, double in_weight_kg, double in_height_cm, bool in_is_female,
-                          const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal)
+                          const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal,
+                          std::optional<double> in_goal_percent, int in_age)
 {
 	AsMacro_Calculator::SInput input;
 	const QDate birth_date = QDate::fromString(in_birth_date, Qt::ISODate);
@@ -176,12 +170,13 @@ bool Avm_Macro::Calculate(const QString &in_user_id, double in_weight_kg, double
 	Activity_Level_Text = in_activity_level;
 	Goal_Text = in_goal;
 
-	input.Age = AsMacro_Calculator::Age_On(birth_date, QDate::fromString(Today_Text, Qt::ISODate));
+	input.Age = in_age == 0 ? AsMacro_Calculator::Age_On(birth_date, QDate::fromString(Today_Text, Qt::ISODate)) : in_age;
 	input.Is_Female = in_is_female;
 	input.Weight_Kg = Resolve_Weight(in_weight_kg);
 	input.Height_Cm = in_height_cm;
 	input.Activity_Level = in_activity_level;
 	input.Goal = in_goal;
+	input.Goal_Percent = in_goal_percent;
 
 	// Заполненный вес запоминается: без этого повторный расчёт после перезахода
 	// спрашивал бы вес заново, хотя человек его уже вводил.
@@ -297,6 +292,16 @@ QString Avm_Macro::activity_level() const
 QString Avm_Macro::goal() const
 {
 	return Goal_Text;
+}
+//-------------------------------------------------------------------------------------------------------------
+double Avm_Macro::goal_percent() const
+{
+	return Result.Goal_Percent;
+}
+//-------------------------------------------------------------------------------------------------------------
+int Avm_Macro::profile_age() const
+{
+	return Profile_Age_Value;
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Macro::Has_Weight() const

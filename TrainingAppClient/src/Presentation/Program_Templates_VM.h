@@ -16,6 +16,7 @@ class Avm_Program_Templates : public QObject
 public:
 	explicit Avm_Program_Templates(AProgram_Template_Service *in_service, QObject *in_parent = 0);
 
+	Q_INVOKABLE bool createPsmfDraft(const QString &in_user_id, const QString &in_start_date);
 	// preset: caloriesMax, proteinMin, carbsMax, fatMax; необязательные waterMinMl, sleepMinHours, stepsMin.
 	// measurements: weightKg и <ключ EMeasurement_Key>Cm; пропущенное поле не заполняется автоматически.
 	Q_INVOKABLE bool createDraft(const QString &in_user_id, const QString &in_start_date, const QVariantMap &in_preset,

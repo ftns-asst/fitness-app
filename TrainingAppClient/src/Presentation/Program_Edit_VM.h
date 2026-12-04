@@ -63,6 +63,7 @@ class Avm_Program_Edit : public QObject
 	Q_PROPERTY(QString title READ title NOTIFY changed)
 	Q_PROPERTY(int weeks READ weeks NOTIFY changed)
 	Q_PROPERTY(bool rotation READ Is_Rotation NOTIFY changed)
+	Q_PROPERTY(bool hasWeeklyVariations READ Has_Weekly_Variations NOTIFY changed)
 	Q_PROPERTY(int repTolerance READ Rep_Tolerance NOTIFY changed)
 	Q_PROPERTY(QString startDate READ startDate NOTIFY changed)
 	// Производная дата окончания (§3.3): старт + срок − 1 день. Считает домен, а
@@ -127,6 +128,10 @@ public:
 	Q_INVOKABLE void setWeeks(int in_weeks);
 	Q_INVOKABLE bool setRepTolerance(int in_tolerance);
 	bool Is_Rotation() const;
+	bool Has_Weekly_Variations() const
+	{
+		return Weekly_Variations;
+	}
 	int Rep_Tolerance() const;
 	Q_INVOKABLE bool setDayKind(int in_weekday, int in_kind);
 	Q_INVOKABLE bool addDayExercise(int in_weekday, const QString &in_exercise_id, int in_sets, int in_reps_min,
@@ -157,6 +162,7 @@ public:
 	                                 double in_target_max, bool in_has_target_max, int in_unit, int in_applies_to,
 	                                 int in_enforcement);
 	Q_INVOKABLE bool removeRule(int in_index);
+	Q_INVOKABLE bool setRuleTarget(const QString &in_rule_id, double in_value);
 	Q_INVOKABLE bool removeTarget(int in_index);
 
 	// Рекомендация текстом: категория «Другое», цель не требуется. Отдельный
@@ -356,6 +362,7 @@ private:
 	// проверяют «отказ не пишет в базу» на точных числах, и фоновая запись их
 	// сломала бы. Экраны редактора включают флаг при открытии.
 	bool Auto_Save_Enabled = false;
+	bool Weekly_Variations = false;
 
 	SProgram Draft;
 	QVector<SGoal_Target> Draft_Targets;

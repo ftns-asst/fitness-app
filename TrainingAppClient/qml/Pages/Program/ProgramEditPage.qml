@@ -16,6 +16,7 @@ PageScaffold {
     // Программа для правки. Пусто — создание новой; каталог и обзор передают
     // идентификатор существующей (срез S2).
     property string programId: ""
+    property bool loadFailed: false
     property int sectionIndex: -1
     readonly property var recommendationPopupItem: advicePopup
     property int summaryRevision: 0
@@ -49,13 +50,17 @@ PageScaffold {
     spacing: Spacing.itemGap
     showHeader: false
 
-    function showSection(index) {
+    function showSection(index, reveal) {
         sectionIndex = Math.max(-1, Math.min(3, index));
-        if (sectionIndex >= 0)
+        if (reveal === false) {
+            sectionRevealTimer.stop();
+            revealScroll.stop();
+        } else if (sectionIndex >= 0) {
             sectionRevealTimer.restart();
+        }
     }
     function toggleSection(index) {
-        showSection(sectionIndex === index ? -1 : index);
+        showSection(sectionIndex === index ? -1 : index, index !== 1);
     }
     function collapseSection() {
         showSection(-1);
@@ -81,7 +86,7 @@ PageScaffold {
     function ruleSummaryText(revision) {
         if (page.ruleCount === 0)
             return qsTr("Показатели для дневника и рекомендации");
-        return page.viewModel.rules.get(0).displayText + (page.ruleCount > 1 ? qsTr(" · ещё %1").arg(page.ruleCount - 1) : "");
+        return page.viewModel.rules.get(0).title + (page.ruleCount > 1 ? qsTr(" · ещё %1").arg(page.ruleCount - 1) : "");
     }
 
     // get() не создаёт привязку к данным строки; сводки обновляет сигнал VM.
@@ -155,9 +160,9 @@ PageScaffold {
     readonly property string editingTitle: page.viewModel !== undefined && page.viewModel !== null ? page.viewModel.title : ""
     title: page.editing === false ? qsTr("Новая программа") : (page.editingTitle.length > 0 ? page.editingTitle : qsTr("Редактирование программы"))
 
-    readonly property bool canCreate: page.viewModel !== undefined && page.viewModel !== null && page.viewModel.canCreate
+    readonly property bool canCreate: page.hasProgram && page.viewModel.canCreate
     // Черновик, а не созданная программа: reset() уже наполняет семь дней недели,
-    readonly property bool hasProgram: page.viewModel !== undefined && page.viewModel !== null && page.viewModel.hasDraft
+    readonly property bool hasProgram: !page.loadFailed && page.viewModel !== undefined && page.viewModel !== null && page.viewModel.hasDraft
     // Сохранённый черновик (продолженный resumeDraft) — у него есть
     // идентификатор в БД, и его можно удалить. После чистого reset() у
     // черновика идентификатора нет: удалять нечего, кнопка не нужна.
@@ -228,9 +233,11 @@ PageScaffold {
         // редактор создания, который продолжит прерванный черновик из БД:
         // повторное открытие «Новой программы» больше не стирает набранные
         // дни и упражнения.
-        if (page.programId.length > 0)
-            page.viewModel.load(page.currentUserId(), page.programId);
-        else if (page.viewModel.resumeDraft !== undefined)
+        if (page.programId.length > 0) {
+            page.loadFailed = page.viewModel.load(page.currentUserId(), page.programId) === false;
+            if (page.loadFailed)
+                Demo.notify(qsTr("Не удалось открыть программу для редактирования"));
+        } else if (page.viewModel.resumeDraft !== undefined)
             page.viewModel.resumeDraft(page.currentUserId());
         else
             page.viewModel.reset(page.currentUserId());
@@ -358,14 +365,16 @@ PageScaffold {
         id: weekCard
         objectName: "programEditWeek"
         width: parent.width
-        title: page.viewModel && page.viewModel.rotation ? qsTr("Цикл и упражнения") : qsTr("Неделя и упражнения")
+        title: page.viewModel && page.viewModel.rotation ? qsTr("Цикл и упражнения") : page.viewModel && page.viewModel.hasWeeklyVariations ? qsTr("Первая неделя и расписание") : qsTr("Неделя и упражнения")
         summary: page.trainingDays > 0 ? qsTr("Тренировочных дней: %1 · отдыха: %2").arg(page.trainingDays).arg((page.viewModel ? page.viewModel.program_days.count : 7) - page.trainingDays) : qsTr("Все дни — отдых")
         iconName: "today"
         expanded: page.sectionIndex === 1
+        keepPreviewVisible: true
         errorText: page.errorSection === 1 ? page.errorText() : ""
         onToggleRequested: page.toggleSection(1)
         onDoneRequested: page.collapseSection()
         preview: ProgramWeekStrip {
+            objectName: "programEditWeekStrip"
             width: parent.width
             showCount: true
             cycleSchedule: page.viewModel && page.viewModel.rotation === true
@@ -375,12 +384,13 @@ PageScaffold {
         body: Column {
             width: parent.width
             spacing: Spacing.itemGap
-            ProgramWeekStrip {
+            Label {
+                color: Theme.textSecondary
+                font: Typography.caption
+                text: qsTr("Здесь меняются упражнения первой недели и общие дни тренировок.")
+                visible: page.hasProgram && page.viewModel.hasWeeklyVariations === true
                 width: parent.width
-                showCount: true
-                cycleSchedule: page.viewModel && page.viewModel.rotation === true
-                daysModel: page.hasProgram ? page.viewModel.program_days : null
-                onDayRequested: (weekday, kind) => page.dayRequested(weekday, kind)
+                wrapMode: Text.WordWrap
             }
             WeekLegend {
                 width: parent.width
@@ -594,85 +604,36 @@ PageScaffold {
         body: Column {
             width: parent.width
             spacing: Spacing.itemGap
-            ColumnLayout {
-                id: ruleList
-
+            AppButton {
                 width: parent.width
-                spacing: Spacing.itemGap
+                text: qsTr("Выбрать правила")
+                variant: AppButton.Secondary
+                onClicked: page.rulesPickerRequested()
+            }
+            Repeater {
+                model: page.hasProgram ? page.viewModel.rules : []
 
-                Repeater {
-                    model: page.hasProgram ? page.viewModel.rules : []
-
-                    delegate: AppCard {
-                        id: ruleRow
-
-                        required property string displayText
-                        required property int index
-
-                        Layout.fillWidth: true
-                        borderColor: Theme.borderSubtle
-
-                        RowLayout {
-                            width: parent.width
-                            spacing: Spacing.itemGap
-
-                            Label {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                color: Theme.textPrimary
-                                font: Typography.body
-                                text: ruleRow.displayText
-                                wrapMode: Text.WordWrap
-                            }
-                            AppButton {
-                                // Правило обязано удаляться: опечатку в названии иначе не
-                                // исправить, и программа осталась бы с мусором.
-                                Layout.minimumWidth: 0
-                                onClicked: page.viewModel.removeRule(ruleRow.index)
-                                padding: Spacing.itemGap
-                                text: qsTr("Убрать")
-                                variant: AppButton.Secondary
-                            }
-                        }
+                delegate: SelectedRuleCard {
+                    required property var model
+                    required property int index
+                    objectName: "programEditRule_" + index
+                    width: parent.width
+                    title: model.title
+                    category: model.category
+                    detail: RuleTexts.goalText(model)
+                    targetRule: model
+                    onTargetSaved: (ruleId, value) => {
+                        if (!page.viewModel.setRuleTarget(ruleId, value))
+                            Demo.notify(qsTr("Не удалось изменить норму"));
                     }
+                    onRemoveRequested: page.viewModel.removeRule(index)
                 }
             }
-            ColumnLayout {
+            AppButton {
                 width: parent.width
-                spacing: Spacing.itemGap
-
-                Label {
-                    Layout.fillWidth: true
-                    color: Theme.textMuted
-                    font: Typography.caption
-                    text: qsTr("Каталог правил")
-                }
-                Label {
-                    Layout.fillWidth: true
-                    color: Theme.textSecondary
-                    font: Typography.body
-                    text: qsTr("Белок, сон, шаги и другие типовые проверки — одним нажатием.")
-                    wrapMode: Text.WordWrap
-                }
-                // Нормы из расчёта КБЖУ: кнопка всегда открывает экран расчёта,
-                // где виден сохранённый результат прошлого расчёта и есть кнопка
-                // «Создать правила в программе». Так расчёт не потеряется между
-                // экранами: пользователь попадает на него одним нажатием.
-                AppButton {
-                    Layout.fillWidth: true
-                    onClicked: page.macroRequested()
-                    text: qsTr("Из расчёта питания")
-                    variant: AppButton.Primary
-                }
-                // Вход в отдельный экран, а не ряд пресетов здесь: с фильтром по
-                // категориям и формой своего правила каталог не помещается в блок
-                // рядом с неделей и всегда показывал бы часть пресетов.
-                AppButton {
-                    Layout.fillWidth: true
-                    onClicked: page.rulesPickerRequested()
-                    text: qsTr("Выбрать правила")
-                    variant: AppButton.Secondary
-                }
+                text: qsTr("Рассчитать КБЖУ")
+                variant: AppButton.Secondary
+                onClicked: page.macroRequested()
             }
             AppButton {
                 width: parent.width
@@ -1055,7 +1016,8 @@ PageScaffold {
         // программы сохраняет её состояние; активация доступна отдельно в обзоре.
         if (page.viewModel === undefined || page.viewModel === null)
             return;
-        if (page.viewModel.create(!page.editing || page.viewModel.isDraft === true) === false) {
+        const startingDraft = page.viewModel.isDraft === true;
+        if (page.viewModel.create(!page.editing || startingDraft) === false) {
             if (page.errorSection >= 0) {
                 page.showSection(page.errorSection);
                 sectionRevealTimer.restart();
@@ -1070,7 +1032,7 @@ PageScaffold {
         // ставит прежнюю на паузу — экран обязан сказать об этом словами.
         const previous_paused = page.viewModel !== undefined && page.viewModel !== null ? page.viewModel.previousProgramPaused : false;
 
-        page.created(program_id, page.editing, previous_paused);
+        page.created(program_id, page.editing && !startingDraft, previous_paused);
     }
 
     function errorText() {

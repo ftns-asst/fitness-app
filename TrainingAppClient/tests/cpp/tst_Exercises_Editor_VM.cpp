@@ -1,4 +1,4 @@
-﻿#include "Data/Auth/Auth_Session.h"
+#include "Data/Auth/Auth_Session.h"
 #include "Data/Auth/Token_Store.h"
 #include "Data/Database/Sql_Database.h"
 #include "Data/Exercises/Exercises_Repository.h"
@@ -117,7 +117,7 @@ void Avm_Exercises_Editor_Test::createPostsBodyAndSaves()
 	QVERIFY(vm->toggleMuscleGroup("chest"));
 	QVERIFY(vm->toggleEquipment("barbell"));
 
-	server.Enqueue_Response(JSON_Response(200, Exercise_Object_Body()));
+	server.Enqueue_Response(JSON_Response(200, Exercise_Object_Body().chopped(1) + R"(,"is_public":true})"));
 	QVERIFY(vm->submit());
 	QTRY_COMPARE_WITH_TIMEOUT(vm->Is_Busy(), false, 5000);
 
@@ -154,23 +154,20 @@ void Avm_Exercises_Editor_Test::editSendsPatchWithIdAndKeepsFormOn403()
 	QList<QVariant> arguments;
 
 	// Кэш прогрет созданием (тест выше), а здесь — прямой persist через список.
-	server.Enqueue_Response(JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\","
-	                                                      "\"name\":\"My exercise\",\"owner_id\":\"user-1\","
-	                                                      "\"muscle_groups\":[\"chest\"],\"equipment\":[\"barbell\"],"
-	                                                      "\"description\":\"Старое описание\","
-	                                                      "\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
+	server.Enqueue_Response(
+	    JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\","
+	                                  "\"name\":\"My exercise\",\"owner_id\":\"user-1\",\"is_public\":true,"
+	                                  "\"muscle_groups\":[\"chest\"],\"equipment\":[\"barbell\"],"
+	                                  "\"description\":\"Старое описание\","
+	                                  "\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
 	// Прогрев кэша: правка читает поля из кэша репозитория.
 	QSignalSpy list_spy(repository, &AExercises_Repository::listFinished);
 	QVERIFY(repository->Load_List("all", QStringList(), QStringList(), QString(), 50, 0) > 0);
 	QTRY_COMPARE_WITH_TIMEOUT(list_spy.count(), 1, 5000);
 
-	// Ответ публичного набора для is_public-проверки loadExisting.
-	server.Enqueue_Response(
-	    JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\",\"name\":\"My "
-	                                  "exercise\",\"owner_id\":\"user-1\",\"muscle_groups\":[\"chest\"],\"equipment\":["
-	                                  "],\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
 	QVERIFY(vm->loadExisting("cccccccc-1111-2222-3333-444444444444"));
-	QTRY_COMPARE_WITH_TIMEOUT(vm->Is_Public(), true, 5000);
+	QVERIFY(vm->Is_Public());
+	QCOMPARE(server.Request_Count(), 1);
 	QCOMPARE(vm->Name(), QString("My exercise"));
 	QCOMPARE(vm->Description(), QString("Старое описание"));
 
@@ -186,8 +183,8 @@ void Avm_Exercises_Editor_Test::editSendsPatchWithIdAndKeepsFormOn403()
 	QCOMPARE(vm->Description(), QString("Новое описание"));
 	QCOMPARE(saved_spy.count(), 0);
 
-	// PATCH — третий запрос: список прогрева, публичный набор is_public-проверки.
-	STest_Http_Request captured = server.Request_At(2);
+	// PATCH идёт сразу после загрузки каталога.
+	STest_Http_Request captured = server.Request_At(1);
 	QJsonDocument body = QJsonDocument::fromJson(captured.Body);
 
 	QCOMPARE(captured.Method, QByteArray("PATCH"));
@@ -206,22 +203,19 @@ void Avm_Exercises_Editor_Test::deleteRemovesFromCache()
 	Make_VM(server, directory, repository, vm);
 	QSignalSpy deleted_spy(vm, &Avm_Exercises_Editor::deleted);
 
-	server.Enqueue_Response(JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\","
-	                                                      "\"name\":\"My exercise\",\"owner_id\":\"user-1\","
-	                                                      "\"muscle_groups\":[\"chest\"],\"equipment\":[],"
-	                                                      "\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
+	server.Enqueue_Response(
+	    JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\","
+	                                  "\"name\":\"My exercise\",\"owner_id\":\"user-1\",\"is_public\":true,"
+	                                  "\"muscle_groups\":[\"chest\"],\"equipment\":[],"
+	                                  "\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
 	// Прогрев кэша: правка читает поля из кэша репозитория.
 	QSignalSpy list_spy(repository, &AExercises_Repository::listFinished);
 	QVERIFY(repository->Load_List("all", QStringList(), QStringList(), QString(), 50, 0) > 0);
 	QTRY_COMPARE_WITH_TIMEOUT(list_spy.count(), 1, 5000);
 
-	// Ответ публичного набора для is_public-проверки loadExisting.
-	server.Enqueue_Response(
-	    JSON_Response(200, QByteArray("[{\"id\":\"cccccccc-1111-2222-3333-444444444444\",\"name\":\"My "
-	                                  "exercise\",\"owner_id\":\"user-1\",\"muscle_groups\":[\"chest\"],\"equipment\":["
-	                                  "],\"created_at\":\"2026-10-05T10:00:00Z\"}]")));
 	QVERIFY(vm->loadExisting("cccccccc-1111-2222-3333-444444444444"));
-	QTRY_COMPARE_WITH_TIMEOUT(vm->Is_Public(), true, 5000);
+	QVERIFY(vm->Is_Public());
+	QCOMPARE(server.Request_Count(), 1);
 
 	// Мягкое удаление на сервере; кэш чистится жёстко (docs/03, §3.9).
 	server.Enqueue_Response(JSON_Response(200, QByteArray()));
@@ -323,6 +317,11 @@ void Avm_Exercises_Editor_Test::createWithoutSessionSavesLocally()
 	QVERIFY(!repository->Has_Session());
 	vm->set_Name("  Своё жима  ");
 	QVERIFY(vm->toggleMuscleGroup("chest"));
+	vm->set_Is_Public(true);
+	QVERIFY(!vm->submit());
+	QCOMPARE(vm->Error_Key(), QString("auth_required"));
+	QCOMPARE(saved_spy.count(), 0);
+	vm->set_Is_Public(false);
 	QVERIFY(vm->submit());
 
 	QCOMPARE(server.Request_Count(), 0);

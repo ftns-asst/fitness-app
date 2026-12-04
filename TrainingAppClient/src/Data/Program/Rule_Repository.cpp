@@ -5,6 +5,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSet>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QUuid>
@@ -161,12 +162,14 @@ bool ARule_Repository::Load_Rules(const QString &in_program_id, QVector<SProgram
 //-------------------------------------------------------------------------------------------------------------
 bool ARule_Repository::Validate_Rules(const QVector<SProgram_Rule> &in_rules) const
 {
+	QSet<QString> ids;
 	for (int i = 0; i < in_rules.size(); ++i)
 	{
 		const SProgram_Rule &rule = in_rules.at(i);
 
-		if (rule.ID.isEmpty())
+		if (rule.ID.isEmpty() || ids.contains(rule.ID))
 			return false;
+		ids.insert(rule.ID);
 
 		if (rule.Title.isEmpty())
 			return false;
@@ -195,7 +198,14 @@ bool ARule_Repository::Insert_Rules_Internal(const QString &in_program_id, const
 	query.prepare("INSERT INTO program_rules(id, program_id, category, code, title, metric, periodicity, target_min, "
 	              "target_max, target_exact, target_unit, applies_to, applies_days, check_source, enforcement, "
 	              "active_from, active_to, display_unit, note) "
-	              "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+	              "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+	              "ON CONFLICT(id) DO UPDATE SET category = excluded.category, code = excluded.code, "
+	              "title = excluded.title, metric = excluded.metric, periodicity = excluded.periodicity, "
+	              "target_min = excluded.target_min, target_max = excluded.target_max, target_exact = excluded.target_exact, "
+	              "target_unit = excluded.target_unit, applies_to = excluded.applies_to, applies_days = excluded.applies_days, "
+	              "check_source = excluded.check_source, enforcement = excluded.enforcement, active_from = excluded.active_from, "
+	              "active_to = excluded.active_to, display_unit = excluded.display_unit, note = excluded.note "
+	              "WHERE program_rules.program_id = excluded.program_id");
 
 	for (int i = 0; i < in_rules.size(); ++i)
 	{
@@ -224,6 +234,8 @@ bool ARule_Repository::Insert_Rules_Internal(const QString &in_program_id, const
 		if (!query.exec())
 			return Set_Last_Error(
 			    QString("Не удалось сохранить правило %1: %2").arg(rule.ID).arg(query.lastError().text()));
+		if (query.numRowsAffected() != 1)
+			return Set_Last_Error(QString("Правило %1 принадлежит другой программе").arg(rule.ID));
 	}
 
 	return true;
@@ -248,6 +260,7 @@ bool ARule_Repository::Replace_Rules(const QString &in_program_id, const QVector
 	EProgram_State state = EProgram_State::Draft;
 	QSqlQuery query(Connection());
 	QString snapshot;
+	QString delete_sql("DELETE FROM program_rules WHERE program_id = ?");
 	int old_revision = 0;
 
 	Clear_Last_Error();
@@ -278,8 +291,13 @@ bool ARule_Repository::Replace_Rules(const QString &in_program_id, const QVector
 		return false;
 	}
 
-	query.prepare("DELETE FROM program_rules WHERE program_id = ?");
+	// У сохранённых правил сохраняются те же id и связанные с ними отметки.
+	if (!in_rules.isEmpty())
+		delete_sql += QString(" AND id NOT IN (%1)").arg(QStringList(in_rules.size(), "?").join(", "));
+	query.prepare(delete_sql);
 	query.addBindValue(in_program_id);
+	for (const SProgram_Rule &rule : in_rules)
+		query.addBindValue(rule.ID);
 
 	if (!query.exec() || !Insert_Rules_Internal(in_program_id, in_rules) ||
 	    !Bump_Revision_Internal(in_program_id, old_revision) ||

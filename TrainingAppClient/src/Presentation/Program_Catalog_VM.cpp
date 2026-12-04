@@ -19,6 +19,15 @@ Avm_Program_Catalog::Avm_Program_Catalog(AProgram_Repository *in_program_reposit
 	Active_List->Set_Roles(roles);
 	Draft_List->Set_Roles(roles);
 	Finished_List->Set_Roles(roles);
+	Refresh_Timer.setSingleShot(true);
+	connect(&Refresh_Timer, &QTimer::timeout, this, [this] { Reload(User_Id); });
+	if (Program_Repository_Instance != 0)
+		connect(Program_Repository_Instance, &AProgram_Repository::programsChanged, this,
+		        [this]
+		        {
+			        if (!User_Id.isEmpty())
+				        Refresh_Timer.start(0);
+		        });
 }
 // — QML-мост (camelCase) —
 // Обёртка отделена от метода предметной области: контракт экрана не должен
@@ -28,10 +37,20 @@ bool Avm_Program_Catalog::reload(const QString &in_user_id)
 	return Reload(in_user_id);
 }
 //-------------------------------------------------------------------------------------------------------------
+QString Avm_Program_Catalog::copyProgram(const QString &in_user_id, const QString &in_program_id)
+{
+	QString id;
+	if (Program_Repository_Instance != 0)
+		Program_Repository_Instance->Copy_Program(in_user_id, in_program_id, id);
+	return id;
+}
+//-------------------------------------------------------------------------------------------------------------
 bool Avm_Program_Catalog::Reload(const QString &in_user_id)
 {
 	QVector<SProgram> programs;
 
+	Refresh_Timer.stop();
+	User_Id = in_user_id;
 	Clear_Error();
 	Active_List->Set_Rows(QVector<QVariantMap>());
 	Draft_List->Set_Rows(QVector<QVariantMap>());

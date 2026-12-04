@@ -35,6 +35,7 @@ Item {
 
     signal activated
     signal backRequested
+    signal copyRequested(string programId)
     signal createRequested
     signal diaryRequested
     signal editRequested(string programId)
@@ -146,7 +147,7 @@ Item {
                 variant: AppButton.Secondary
                 visible: page.hasProgram && page.readOnly === false
 
-                onClicked: page.editRequested(page.programId)
+                onClicked: page.editRequested(page.viewModel.programId)
             }
         }
         SegmentedControl {
@@ -306,6 +307,14 @@ Item {
                     text: qsTr("Дневник")
                     variant: AppButton.Secondary
                 }
+                AppButton {
+                    Layout.fillWidth: true
+                    objectName: "programCopyAction"
+                    text: qsTr("Создать копию")
+                    variant: AppButton.Secondary
+
+                    onClicked: page.copyRequested(page.viewModel.programId)
+                }
                 Label {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
@@ -344,7 +353,7 @@ Item {
             onStrengthRequested: page.strengthRequested()
             bottomInset: page.bottomInset
             embedded: true
-            programId: page.programId
+            programId: page.hasProgram ? page.viewModel.programId : page.programId
             topInset: 0
         }
     }
@@ -354,7 +363,7 @@ Item {
         ProgramRulesPage {
             bottomInset: page.bottomInset
             embedded: true
-            programId: page.programId
+            programId: page.hasProgram ? page.viewModel.programId : page.programId
             topInset: 0
         }
     }

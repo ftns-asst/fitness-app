@@ -27,6 +27,7 @@ TestCase {
                     title: "Белок",
                     value: 200,
                     verdict: "failed",
+                    quickValue: 180,
                     target: "≥ 180",
                     unit: "г"
                 }
@@ -46,6 +47,7 @@ TestCase {
                     title: "Белок",
                     value: 0,
                     verdict: "unknown",
+                    quickValue: 180,
                     target: "≥ 180",
                     unit: "г"
                 }
@@ -81,6 +83,7 @@ TestCase {
         verify(findChild(page, "diaryScope").text.indexOf("Сила 4 недели") >= 0);
         verify(findChild(page, "diaryValue_2026-10-01_protein").text.indexOf("≥ 180") >= 0);
         compare(findChild(page, "diarySummary_protein"), null);
+        findChild(page, "diarySections").selected(1);
         findChild(page, "diarySummaryToggle").clicked();
         wait(0);
         const summary = findChild(page, "diarySummary_protein");
@@ -179,6 +182,22 @@ TestCase {
         compare(stub.calls[stub.calls.length - 1].join("|"), "rule|protein|0");
     }
 
+    function test_quickMarkSavesGoalAndClearsCompletedRuleWithoutEditor() {
+        const markName = "diaryQuickMark_2026-10-01_protein";
+        const mark = findChild(page, markName);
+        verify(mark.visible);
+        mark.clicked();
+        compare(stub.calls[stub.calls.length - 1], ["rule", "protein", 180]);
+        verify(!page.valuePopup.visible);
+
+        stub.days.get(0).values.setProperty(0, "verdict", "done");
+        stub.changed();
+        tryVerify(() => findChild(page, markName).markedDone);
+        findChild(page, markName).clicked();
+        compare(stub.calls[stub.calls.length - 1], ["rule", "protein", null]);
+        verify(!page.valuePopup.visible);
+    }
+
     function test_futureDayCanPreviewButCannotEdit() {
         const count = stub.calls.length;
         verify(findChild(page, "diaryDate_2099-10-02").enabled);
@@ -187,6 +206,7 @@ TestCase {
         verify(findChild(page, "diaryDay_2099-10-02") !== null);
         compare(findChild(page, "diaryDay_2026-10-01"), null);
         verify(!findChild(page, "diaryValue_2099-10-02_protein").enabled);
+        verify(!findChild(page, "diaryQuickMark_2099-10-02_protein").visible);
         verify(!findChild(page, "diaryMeasurements_2099-10-02").enabled);
         verify(!findChild(page, "diaryNote_2099-10-02").enabled);
         verify(!findChild(page, "diaryNoteSave_2099-10-02").enabled);
@@ -357,6 +377,14 @@ TestCase {
         stub.changed();
         wait(0);
         verify(page.selectDate("2026-10-01"));
+        const strip = findChild(page, "diaryDaysStrip");
+        tryVerify(() => {
+            const tile = findChild(page, "diaryDate_2026-10-01");
+            if (!tile)
+                return false;
+            const x = tile.mapToItem(strip, 0, 0).x;
+            return x >= -1 && x + tile.width <= strip.width + 1;
+        });
         compare(page.visibleDayCount, 4);
         verify(countNamedItems(page, "diaryDate_") <= 9);
         compare(countNamedItems(page, "diaryDay_"), 1);
@@ -489,6 +517,36 @@ TestCase {
         verify(popup.visible);
         verify(popup.fieldErrors.waist.length > 0);
     }
+    function test_measurementSheetExpandsEvenWithFewFields() {
+        const window = testCase.Window.window;
+        const previousHeight = window.height;
+        window.height = 812;
+        wait(50);
+        page.openMeasurements();
+        const popup = page.measurementsPopup;
+        tryCompare(popup, "opened", true);
+        const handle = findChild(popup.contentItem, "diaryMeasurementGrip");
+        const scroll = findChild(popup.contentItem, "diaryMeasurementScroll");
+        const viewport = scroll.height;
+        const initialBottom = popup.y + popup.height;
+        const surface = testCase.Window.window.contentItem;
+        const start = handle.mapToItem(surface, handle.width / 2, handle.height / 2);
+
+        verify(handle.upwardLimit > 48);
+        mousePress(surface, start.x, start.y);
+        mouseMove(surface, start.x, start.y - 50, 30);
+        mouseMove(surface, start.x, start.y - 100, 30);
+        mouseRelease(surface, start.x, start.y - 100);
+
+        tryCompare(handle, "expanded", true);
+        tryVerify(() => scroll.height > viewport);
+        verify(Math.abs(popup.y + popup.height - initialBottom) < 1);
+        verify(popup.y >= Spacing.safeGap - 1);
+        popup.close();
+        tryCompare(popup, "visible", false);
+        window.height = previousHeight;
+    }
+
     function test_measurementFieldsShareRowsAndKeepSaveVisible() {
         const previousWidth = testCase.Window.window.width;
         const previousHeight = testCase.Window.window.height;
@@ -518,12 +576,80 @@ TestCase {
     }
 
     function test_historyListsPastSessions() {
+        const selected = page.activeDate;
+        const tabs = findChild(page, "diarySections");
+        verify(!findChild(page, "diaryHistoryContent").visible);
+        tabs.selected(1);
+        verify(!findChild(page, "diaryDailyContent").visible);
+        tryVerify(() => findChild(page, "diaryHistoryTitle_0") !== null);
         compare(findChild(page, "diaryHistoryTitle_0").text, "Верх");
+        verify(findChild(page, "diaryHistoryDate_0").text.indexOf("сентября") >= 0);
         const meta = findChild(page, "diaryHistoryMeta_0").text;
 
-        verify(meta.indexOf("Завершена") >= 0, meta);
         verify(meta.indexOf("55 мин") >= 0, meta);
+        verify(meta.indexOf("12 подх.") >= 0, meta);
         verify(meta.indexOf("12,4 т") >= 0, meta);
+        tabs.selected(0);
+        compare(page.activeDate, selected);
+        verify(findChild(page, "diaryDailyContent").visible);
+    }
+
+    function test_historyOpensExerciseFromCompletedSession() {
+        const requested = [];
+        page.exerciseRequested.connect((id, name) => requested.push([id, name]));
+        findChild(page, "diarySections").selected(1);
+        const session = findChild(page, "diaryHistorySession_0");
+        verify(session.enabled);
+        compare(findChild(page, "diaryHistoryExercise_ex_bench"), null);
+        session.clicked();
+        tryVerify(() => findChild(page, "diaryHistoryExercise_ex_bench") !== null);
+        const exercise = findChild(page, "diaryHistoryExercise_ex_bench");
+        compare(exercise.text, "Жим лёжа");
+        exercise.clicked();
+        compare(requested, [["ex_bench", "Жим лёжа"]]);
+        session.clicked();
+        tryCompare(page, "expandedSessionId", "");
+        compare(findChild(page, "diaryHistoryExercise_ex_bench"), null);
+    }
+
+    function test_dateStripMarksDaysWithEntries() {
+        const recorded = findChild(page, "diaryDate_2026-10-01");
+        const future = findChild(page, "diaryDate_2099-10-02");
+        verify(recorded.hasEntries);
+        verify(!future.hasEntries);
+        verify(findChild(recorded, "diaryDateEntryMarker").visible);
+        verify(!findChild(future, "diaryDateEntryMarker").visible);
+    }
+
+    function test_historyShowsMoreSessionsOnDemand() {
+        const sessions = stub.sessions;
+        const initialCount = sessions.count;
+        try {
+            for (let index = 0; index < 8; ++index) {
+                sessions.append({
+                    date: "2026-09-29",
+                    sessionId: "workout-" + index,
+                    title: "Низ",
+                    workoutState: "completed",
+                    minutes: 45,
+                    tonnage: 8000,
+                    setCount: 8
+                });
+            }
+            findChild(page, "diarySections").selected(1);
+            tryVerify(() => findChild(page, "diaryHistoryTitle_7") !== null);
+            const first = findChild(page, "diaryHistoryCard_0");
+            const second = findChild(page, "diaryHistoryCard_1");
+            tryVerify(() => second.y > first.y + first.height);
+            compare(findChild(page, "diaryHistoryTitle_8"), null);
+            const showMore = findChild(page, "diaryShowMoreSessions");
+            verify(showMore.visible);
+            showMore.clicked();
+            tryVerify(() => findChild(page, "diaryHistoryTitle_8") !== null);
+            verify(!showMore.visible);
+        } finally {
+            sessions.remove(initialCount, sessions.count - initialCount);
+        }
     }
 
     QtObject {
@@ -548,6 +674,7 @@ TestCase {
         property var selectedSession: ({})
         property var sessions: ListModel {
             ListElement {
+                sessionId: "workout"
                 date: "2026-09-30"
                 title: "Верх"
                 workoutState: "completed"
@@ -653,6 +780,14 @@ TestCase {
         function saveRuleValue(id, value) {
             calls.push(["rule", id, value]);
             return result();
+        }
+        function historyExercises(sessionId) {
+            return sessionId === "workout" ? [
+                {
+                    exerciseId: "ex_bench",
+                    title: "Жим лёжа"
+                }
+            ] : [];
         }
         function saveWeight(value) {
             calls.push(["weight", value]);

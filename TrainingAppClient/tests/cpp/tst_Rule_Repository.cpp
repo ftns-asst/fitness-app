@@ -16,6 +16,7 @@ private slots:
 	void replaceRulesAndReload();
 	void replaceRulesValidatesInput();
 	void replaceRulesKeepsPreviousSnapshot();
+	void replaceRulesKeepsCheckinsForRetainedRules();
 	void replaceRulesRejectsReadOnlyPrograms();
 	void replaceRulesRollsBackOnInvalidSet();
 	void checkinUpsertAndManualWins();
@@ -308,6 +309,23 @@ void ARule_Repository_Test::replaceRulesKeepsPreviousSnapshot()
 	QVERIFY(snapshot.contains("protein"));
 	QVERIFY(snapshot.contains("\"targetMin\":145"));
 	QVERIFY(!snapshot.contains("r2"));
+}
+//-------------------------------------------------------------------------------------------------------------
+void ARule_Repository_Test::replaceRulesKeepsCheckinsForRetainedRules()
+{
+	AsSql_Database database;
+	AProgram_Repository programs(&database);
+	ARule_Repository repository(&database);
+	SProgram_Rule rule = Make_Rule("r1", "protein");
+	SRule_Checkin checkin;
+	QVERIFY(database.Open(Make_Database_Path()));
+	Seed_Program(programs, "p1", EProgram_State::Draft);
+	QVERIFY(repository.Replace_Rules("p1", {rule, Make_Rule("r2", "sleep")}));
+	QVERIFY(repository.Save_Checkin(Make_Checkin("r1", "2026-09-29", 150, ECheckin_Source::Manual)));
+	rule.Target_Min = 160.0;
+	QVERIFY(repository.Replace_Rules("p1", {rule}));
+	QVERIFY(repository.Find_Checkin("r1", "2026-09-29", checkin));
+	QCOMPARE(checkin.Value, 150.0);
 }
 //-------------------------------------------------------------------------------------------------------------
 void ARule_Repository_Test::replaceRulesRejectsReadOnlyPrograms()

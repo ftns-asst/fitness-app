@@ -5,6 +5,7 @@
 #include "Domain/Program_Template_Service.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QSet>
 #include <QString>
 #include <QVector>
@@ -45,6 +46,7 @@ public:
 
 	// Чтение. Отсутствие строки — false, детали — Get_Last_Error().
 	bool Insert_Template_Draft(const QString &in_user_id, const SProgram_Template_Draft &in_draft) override;
+	bool Copy_Program(const QString &in_user_id, const QString &in_program_id, QString &out_id);
 	bool Set_Rep_Tolerance(const QString &in_program_id, int in_tolerance);
 	bool Load_Program(const QString &in_program_id, SProgram &out_program);
 	bool Load_Program_Full(const QString &in_program_id, SProgram &out_program, QVector<SGoal_Target> &out_targets,
@@ -79,12 +81,28 @@ public:
 	QStringList Pending_Server_Programs(const QString &in_local_user, const QString &in_account);
 	QStringList Linked_Server_Ids(const QString &in_account);
 	int Unconfirmed_Server_Creates(const QString &in_account);
-	bool Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision);
+	bool Mark_Server_Revision(const QString &in_local_id, const QString &in_account, int in_revision,
+	                          const QJsonObject &in_snapshot = {});
 	QStringList Pending_Server_Deletions(const QString &in_account);
 	bool Clear_Server_Deletion(const QString &in_account, const QString &in_server_id);
 	bool Queue_Server_Deletion(const QString &in_account, const QString &in_server_id);
 	QVariantList Read_Server_Catalog(const QString &in_account);
 	bool Save_Server_Catalog(const QString &in_account, const QVariantList &in_programs);
+	QString Local_Program_For_Server(const QString &in_account, const QString &in_server_id);
+	QJsonObject Server_Program_Snapshot(const QString &in_local_id);
+	bool Save_Server_Records(const QString &in_account, const QJsonObject &in_records);
+	QJsonObject Load_Server_Records(const QString &in_local_id);
+	bool Should_Pull_Server_Program(const QString &in_account, const QString &in_server_id,
+	                                const QString &in_updated_at);
+	bool Load_Server_Week_Exercises(const QString &in_local_id, const QDate &in_start, const QDate &in_date,
+	                                const QString &in_day_id, QVector<SDay_Exercise> &out_exercises);
+	static SDay_Exercise Decode_Server_Exercise(const QJsonObject &in_row, const QString &in_day_id, int in_order);
+	bool Import_Server_Program(const SProgram &in_program, const QVector<SProgram_Day> &in_days,
+	                           const QVector<SDay_Exercise> &in_exercises, const QVector<SWeek_Slot> &in_slots,
+	                           const QString &in_account, const QJsonObject &in_snapshot);
+	bool Merge_Server_Program(const SProgram &in_program, const QVector<SProgram_Day> &in_days,
+	                          const QVector<SDay_Exercise> &in_exercises, const QVector<SWeek_Slot> &in_slots,
+	                          const QString &in_account, const QJsonObject &in_snapshot, bool in_structure_changed);
 
 	// Запись. Created_At/Updated_At штампуются репозиторием, если пусты.
 	// Insert_Program пишет журнал с ревизией in_program.Revision.
@@ -127,6 +145,9 @@ signals:
 
 private:
 	bool Commit_Program_Change();
+	bool Insert_Program_Draft(const SProgram_Template_Draft &in_draft, bool in_seed_exercises,
+	                          const QJsonObject &in_week_plan = {});
+	bool Cache_Server_Exercise_Titles(const QJsonObject &in_snapshot);
 	bool Update_Program_Clock(const QString &in_program_id);
 	bool Insert_Program_Full_Internal(const SProgram &in_program, const QVector<SGoal_Target> &in_targets,
 	                                  const QVector<SProgram_Day> &in_days, const QVector<SDay_Exercise> &in_exercises,
@@ -136,8 +157,9 @@ private:
 	// Load_Program_Full, где цикл с запросом на каждый день давал N+1.
 	bool Load_Day_Exercises_By_Days(const QVector<SProgram_Day> &in_days, QVector<SDay_Exercise> &out_exercises);
 	bool Insert_Targets_Internal(const QString &in_program_id, const QVector<SGoal_Target> &in_targets);
-	bool Insert_Days_Internal(const QString &in_program_id, const QVector<SProgram_Day> &in_days);
-	bool Insert_Day_Exercises_Internal(const QVector<SDay_Exercise> &in_exercises);
+	bool Insert_Days_Internal(const QString &in_program_id, const QVector<SProgram_Day> &in_days,
+	                          bool in_update = false);
+	bool Insert_Day_Exercises_Internal(const QVector<SDay_Exercise> &in_exercises, bool in_update = false);
 	bool Insert_Slots_Internal(const QString &in_program_id, const QVector<SWeek_Slot> &in_slots);
 	// Валидация по §4: инвариант 8 (непустые цели активной измеримой
 	// программы), инвариант 9 (direction ↔ start/target), инварианты 2, 3,

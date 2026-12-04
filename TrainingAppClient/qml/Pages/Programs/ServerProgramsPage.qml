@@ -6,6 +6,8 @@ PageScaffold {
     id: page
 
     property string initialProgramId: ""
+    property bool recordsOnly: false
+    property bool editAfterRecords: false
     property string selectedId: initialProgramId
     property var viewModel: typeof ServerProgramsVM !== "undefined" ? ServerProgramsVM : null
     property var inputs: ({})
@@ -24,8 +26,9 @@ PageScaffold {
     signal backRequested
     signal loginRequested
     signal workoutRequested(string programId, int week, int day, string title, var plan)
+    signal recordsReady(string programId, bool edit)
 
-    title: selectedId === "" ? qsTr("Мои программы") : activeProgram ? qsTr("Активная программа") : finishedProgram ? qsTr("Завершённая программа") : qsTr("Черновик программы")
+    title: recordsOnly ? qsTr("Личные рекорды") : selectedId === "" ? qsTr("Мои программы") : activeProgram ? qsTr("Активная программа") : finishedProgram ? qsTr("Завершённая программа") : qsTr("Черновик программы")
 
     Component.onCompleted: {
         if (!draft.id)
@@ -208,7 +211,7 @@ PageScaffold {
         wrapMode: Text.WordWrap
     }
     AppCard {
-        visible: page.draft.state === "draft" && page.measurements.length === 0
+        visible: !page.recordsOnly && page.draft.state === "draft" && page.measurements.length === 0
         width: parent.width
 
         Label {
@@ -226,6 +229,15 @@ PageScaffold {
 
             onClicked: page.viewModel.startDraft(page.selectedId)
         }
+    }
+    AppButton {
+        enabled: !page.busy
+        text: qsTr("Продолжить")
+        variant: AppButton.Primary
+        visible: page.recordsOnly && page.draft.state === "draft" && page.measurements.length === 0
+        width: parent.width
+
+        onClicked: page.recordsReady(page.selectedId, page.editAfterRecords)
     }
     AppCard {
         id: workoutCard

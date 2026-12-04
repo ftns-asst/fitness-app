@@ -289,6 +289,7 @@ qml/Pages/Program/ProgramRulesPickerPage.qml
         qml/Components/FrameRateMeter.qml
         qml/Components/PageScaffold.qml
         qml/Components/RulePresetTile.qml
+        qml/Components/SelectedRuleCard.qml
         qml/Components/SegmentedControl.qml
         qml/Components/TagPill.qml
         qml/Components/WeekLegend.qml
@@ -301,6 +302,7 @@ qml/Pages/Program/ProgramRulesPickerPage.qml
         qml/Pages/Programs/ProgramsPage.qml
         qml/Pages/Programs/DefaultProgramsCatalog.qml
         qml/Pages/Programs/DefaultProgramDetailPage.qml
+        qml/Pages/Programs/PsmfProgramPage.qml
         qml/Pages/Programs/ProgramWeekdayPicker.qml
         qml/Pages/Programs/ServerProgramsPage.qml
         qml/Pages/Exercises/ExercisesPage.qml

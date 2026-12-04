@@ -3,118 +3,97 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import TrainingAppClient
 
-// Строка каталога программ (срез S1): название, цель, срок и действия.
-// Вся ширина карточки — зона нажатия «Открыть»: отдельная кнопка на всю
-// высоту не нужна и съедала бы место на узком экране.
 AppCard {
     id: row
 
     property string programId: ""
     property string title: ""
     property string goal: ""
-    // Состояние программы названо programState, а не state: `state` уже есть у
-    // QQuickItem (состояния и переходы), и перекрытие ломало бы их молча.
-    // Имя отличается и от роли модели `state`, поэтому роль в делегате можно
-    // объявить required property — раньше это было невозможно и требовало
-    // ручного заполнения всех полей в ProgramCatalogPage.
     property string programState: ""
     property int weeksTotal: 0
-    property string startDate: ""
-    property bool canEdit: true
-    property bool showStats: true
+    property string detail: ""
+    property string iconName: "plans"
 
     signal openRequested(string programId)
-    signal editRequested(string programId)
-    signal statsRequested(string programId)
 
-    borderColor: row.programState === "active" ? Theme.accent : openTap.pressed || hover.hovered ? Theme.accentSurfaceLine : Theme.border
-    surfaceColor: openTap.pressed ? Theme.surfaceMuted : row.programState === "active" ? Theme.mixIntoSurface(Theme.accent, 0.07) : Theme.surface
+    readonly property bool activeProgram: programState === "active"
+    readonly property string subtitle: [row.goalText(), row.weeksTotal > 0 ? qsTr("%1 нед.").arg(row.weeksTotal) : "", row.detail].filter(value => value.length > 0).join(" · ")
+
+    Accessible.name: row.title
+    Accessible.description: row.subtitle
+    Accessible.role: Accessible.Button
+    Accessible.onPressAction: row.openRequested(row.programId)
+    activeFocusOnTab: true
+    borderColor: row.activeProgram || row.activeFocus ? Theme.accent : hover.hovered ? Theme.accentSurfaceLine : Theme.border
+    surfaceColor: openTap.pressed ? Theme.surfaceMuted : row.activeProgram ? Theme.mixIntoSurface(Theme.accent, 0.07) : Theme.surface
+
+    Keys.onReturnPressed: row.openRequested(row.programId)
+    Keys.onSpacePressed: row.openRequested(row.programId)
 
     HoverHandler {
         id: hover
-
         enabled: !Theme.touchPlatform
+        cursorShape: Qt.PointingHandCursor
     }
-    ColumnLayout {
-        // Внутри AppCard ширину задаёт родитель, а не Layout: содержимое
-        // карточки лежит в обычной Column, где Layout-свойства не работают.
+    RowLayout {
         width: parent.width
         spacing: Spacing.itemGap
 
-        Label {
-            Layout.fillWidth: true
-            color: Theme.textPrimary
-            font: Typography.sectionTitle
-            text: row.title
-            wrapMode: Text.WordWrap
-        }
-        Flow {
-            Layout.fillWidth: true
-            spacing: Spacing.itemGap
+        Rectangle {
+            Layout.preferredHeight: 40
+            Layout.preferredWidth: 40
+            color: row.activeProgram ? Theme.mixIntoSurface(Theme.accent, 0.15) : Theme.surfaceMuted
+            radius: Theme.radiusMd
 
-            TagPill {
-                text: row.goalText()
-            }
-            TagPill {
-                text: row.weeksTotal > 0 ? qsTr("%1 нед.").arg(row.weeksTotal) : qsTr("Без срока")
-            }
-            TagPill {
-                text: row.stateText()
+            AppIcon {
+                anchors.centerIn: parent
+                name: row.iconName
+                iconColor: row.activeProgram ? Theme.accent : Theme.textSecondary
             }
         }
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
-            visible: row.showStats || row.canEdit
-            spacing: Spacing.itemGap
+            Layout.minimumWidth: 0
+            spacing: 3
 
-            AppButton {
+            Label {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                onClicked: row.statsRequested(row.programId)
-                text: qsTr("Статистика")
-                variant: AppButton.Secondary
-                visible: row.showStats
+                color: Theme.textPrimary
+                font: Typography.bodyStrong
+                text: row.title
+                textFormat: Text.PlainText
+                wrapMode: Text.WordWrap
             }
-            // Пункт правки показывается только у редактируемой программы:
-            // завершённую структуру менять нельзя (§3.1), и кнопка, которая
-            // упрётся в отказ базы, вводит в заблуждение.
-            AppButton {
+            Label {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                onClicked: row.editRequested(row.programId)
-                text: qsTr("Настроить")
-                variant: AppButton.Secondary
-                visible: row.canEdit
+                color: Theme.textSecondary
+                font: Typography.caption
+                text: row.subtitle
+                textFormat: Text.PlainText
+                visible: text.length > 0
+                wrapMode: Text.WordWrap
             }
+        }
+        AppIcon {
+            Layout.preferredHeight: 18
+            Layout.preferredWidth: 18
+            name: "chevronDown"
+            rotation: -90
         }
     }
     TapHandler {
         id: openTap
-
         onTapped: row.openRequested(row.programId)
     }
-    // Подпись вне TapHandler: иначе жест перехватывал бы нажатия кнопок.
+
     function goalText() {
         const goals = {
             strength: qsTr("Сила"),
-            fatLoss: qsTr("Похудение"),
-            muscle: qsTr("Масса"),
-            fitness: qsTr("Фитнес"),
+            fatLoss: qsTr("Снижение веса"),
+            muscle: qsTr("Набор массы"),
+            fitness: qsTr("Общая форма"),
             endurance: qsTr("Выносливость")
         };
-
-        return goals[row.goal] !== undefined ? goals[row.goal] : qsTr("Сила");
-    }
-    function stateText() {
-        const states = {
-            active: qsTr("Активная"),
-            draft: qsTr("Черновик"),
-            paused: qsTr("На паузе"),
-            completed: qsTr("Завершена"),
-            cancelled: qsTr("Отменена"),
-            archived: qsTr("В архиве")
-        };
-
-        return states[row.programState] !== undefined ? states[row.programState] : "";
+        return goals[row.goal] || "";
     }
 }

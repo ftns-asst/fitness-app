@@ -233,7 +233,7 @@ private:
 	// дня нет: программа состоит из одних дней отдыха, и тогда подпись про
 	// следующую тренировку показывать нечего.
 	int Find_Next_Training_Weekday(const QVector<SWeek_Slot> &in_slots) const;
-	void Load_Day_Exercises(const QString &in_day_id);
+	void Load_Day_Exercises(const SProgram &in_program);
 	void Load_Rules_For_Today();
 	void Load_Session();
 	// Результат авторасчёта КБЖУ читается вместе с замером: он не зависит от

@@ -127,6 +127,12 @@ bool AsMacro_Calculator::Is_Valid_Input(const SInput &in_input, QString &out_err
 
 		return false;
 	}
+	if ((in_input.Goal == "fatLoss" || in_input.Goal == "muscle") && in_input.Goal_Percent.has_value() &&
+	    (!std::isfinite(*in_input.Goal_Percent) || *in_input.Goal_Percent < 0 || *in_input.Goal_Percent > 100))
+	{
+		out_error_key = "macro_goal_percent_out_of_range";
+		return false;
+	}
 
 	return true;
 }
@@ -138,14 +144,12 @@ double AsMacro_Calculator::Bmr(const SInput &in_input) const
 	       (in_input.Is_Female ? -161.0 : 5.0);
 }
 //-------------------------------------------------------------------------------------------------------------
-double AsMacro_Calculator::Goal_Adjust(const QString &in_goal)
+double AsMacro_Calculator::Goal_Adjust(const SInput &in_input)
 {
-	// Поправка задана долей от расхода, а не от нормы: −20 % от TDEE даёт
-	// дефицит, при котором темп похудения близок к рекомендованным 0,5 кг/нед.
-	if (in_goal == "fatLoss")
-		return -0.2;
-	if (in_goal == "muscle")
-		return 0.1;
+	if (in_input.Goal == "fatLoss")
+		return -in_input.Goal_Percent.value_or(20.0) / 100.0;
+	if (in_input.Goal == "muscle")
+		return in_input.Goal_Percent.value_or(10.0) / 100.0;
 
 	// maintain и пустая цель — поддержание без поправки.
 	return 0.0;
@@ -160,7 +164,12 @@ bool AsMacro_Calculator::Calculate(const SInput &in_input, SResult &out_result, 
 
 	out_result.Bmr_Kcal = Round_To_Five(Bmr(in_input));
 	out_result.Tdee_Kcal = Round_To_Five(out_result.Bmr_Kcal * Activity_Factor(in_input.Activity_Level));
-	out_result.Calories_Kcal = Round_To_Five(out_result.Tdee_Kcal * (1.0 + Goal_Adjust(in_input.Goal)));
+	const double adjustment = Goal_Adjust(in_input);
+	out_result.Calories_Kcal = Round_To_Five(out_result.Tdee_Kcal * (1.0 + adjustment));
+	out_result.Goal = in_input.Goal;
+	out_result.Goal_Percent = in_input.Goal_Percent.value_or(std::abs(adjustment) * 100.0);
+	if (out_result.Goal != "fatLoss" && out_result.Goal != "muscle")
+		out_result.Goal_Percent = 0;
 
 	// Белок — по массе тела, а не по калорийности: это единственная из трёх
 	// норм, которая защищает мышцы при дефиците, и именно на неё опираются

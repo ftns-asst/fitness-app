@@ -95,6 +95,34 @@ TestCase {
         verify(tiles[1].isAdded === true);
         verify(tiles[1].canAdd === false, "добавленный пресет предлагается добавить снова");
     }
+
+    function test_existingRuleUsesSharedNumberInput() {
+        pickerStub.rules.append({
+            ruleId: "protein",
+            title: "Белок",
+            category: "nutrition",
+            isAdvice: false,
+            goalMin: 180,
+            targetValue: 180,
+            targetUnit: "g"
+        });
+        pickerStub.targetChange = [];
+        const edit = findChild(page, "selectedRuleEditTarget");
+        verify(edit.visible);
+        const editor = findChild(page, "selectedRuleTargetEditor");
+        edit.clicked();
+        const popup = editor.item;
+        verify(popup !== null);
+        tryCompare(popup, "visible", true);
+        const input = findChild(popup.contentItem, "ruleValueInput");
+        const save = findChild(popup.contentItem, "ruleValueSave");
+        compare(input.text, "180");
+        input.text = "";
+        verify(!save.enabled);
+        input.text = "175,5";
+        save.clicked();
+        compare(pickerStub.targetChange, ["protein", 175.5]);
+    }
     // Форма своего правила — отдельный шаг экрана: подбор и форма вместе не
     // помещаются, и в макете это разные кадры.
     function test_formIsSeparateStep() {
@@ -406,6 +434,7 @@ TestCase {
             }
         }
         property var rules: ListModel {}
+        property var targetChange: []
 
         // «Другое» уходит другим входом: у рекомендации нет ни метрики, ни цели.
         // Вызов записывается, чтобы проверить, что текст не подменяется измеримым
@@ -440,6 +469,11 @@ TestCase {
         }
 
         function removeRule(index) {
+            return true;
+        }
+
+        function setRuleTarget(ruleId, value) {
+            targetChange = [ruleId, value];
             return true;
         }
 

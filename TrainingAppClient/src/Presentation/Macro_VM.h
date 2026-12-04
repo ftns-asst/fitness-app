@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 
 class AMeasurement_Repository;
 class AUsers_Repository;
@@ -40,6 +41,8 @@ class Avm_Macro : public QObject
 	Q_PROPERTY(bool isFemale READ is_female NOTIFY changed)
 	Q_PROPERTY(QString activityLevel READ activity_level NOTIFY changed)
 	Q_PROPERTY(QString goal READ goal NOTIFY changed)
+	Q_PROPERTY(double goalPercent READ goal_percent NOTIFY changed)
+	Q_PROPERTY(int profileAge READ profile_age NOTIFY changed)
 	Q_PROPERTY(bool hasWeight READ Has_Weight NOTIFY changed)
 	Q_PROPERTY(bool hasHeight READ Has_Height NOTIFY changed)
 	Q_PROPERTY(bool hasBirthDate READ Has_Birth_Date NOTIFY changed)
@@ -66,11 +69,13 @@ public:
 	// «сохранить» + «посчитать»: человек ждёт результата сразу после ввода, и
 	// два вызова из разметки разошлись бы по порядку.
 	Q_INVOKABLE bool calculate(const QString &in_user_id, double in_weight_kg, double in_height_cm, bool in_is_female,
-	                           const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal);
+	                           const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal,
+	                           const QVariant &in_goal_percent = QVariant(), int in_age = 0);
 
 	bool Load(const QString &in_user_id);
 	bool Calculate(const QString &in_user_id, double in_weight_kg, double in_height_cm, bool in_is_female,
-	               const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal);
+	               const QString &in_birth_date, const QString &in_activity_level, const QString &in_goal,
+	               std::optional<double> in_goal_percent = std::nullopt, int in_age = 0);
 
 	bool Has_Result() const;
 	double bmr_kcal() const;
@@ -84,6 +89,8 @@ public:
 	bool is_female() const;
 	QString activity_level() const;
 	QString goal() const;
+	double goal_percent() const;
+	int profile_age() const;
 	bool Has_Weight() const;
 	bool Has_Height() const;
 	bool Has_Birth_Date() const;
@@ -130,6 +137,7 @@ private:
 	QString Error_Key_Text;
 	double Weight_Value = 0;
 	double Height_Value = 0;
+	int Profile_Age_Value = 0;
 	bool Female_Value = false;
 	bool Has_Weight_Value = false;
 	bool Has_Height_Value = false;

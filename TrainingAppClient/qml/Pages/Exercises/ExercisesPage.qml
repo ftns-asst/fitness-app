@@ -33,9 +33,11 @@ PageScaffold {
     readonly property bool atCatalogStart: !page.pageFlickable || page.isAtStart(page.pageFlickable)
     readonly property double mediaRefreshAt: hasViewModel ? (viewModel.mediaRefreshAt || 0) : 0
     readonly property bool mediaForeground: page.pageActive && Qt.application.state === Qt.ApplicationActive
+    readonly property real searchBarExtent: Math.max(Theme.touchMin, Theme.buttonSecondary) + Spacing.itemGap
 
     title: qsTr("Упражнения")
     largeTitle: true
+    overlayScrollHeader: true
     caption: page.viewModel !== undefined && page.viewModel !== null && page.viewModel.fromCache ? qsTr("Показан сохранённый каталог") : ""
 
     Component.onCompleted: page.reload()
@@ -144,11 +146,12 @@ PageScaffold {
     signal openRequested(string exerciseId)
 
     scrollHeader: Component {
-        Item {
+        Rectangle {
             id: searchBar
 
             objectName: "exerciseSearchBar"
-            implicitHeight: page.searchShown ? searchRow.implicitHeight + Spacing.itemGap : 0
+            implicitHeight: page.searchShown ? page.searchBarExtent : 0
+            color: Theme.background
             clip: true
             enabled: page.searchShown
             visible: height > 0
@@ -255,6 +258,11 @@ PageScaffold {
             header: Column {
                 width: catalogGrid.width
                 spacing: Spacing.sectionGap
+                // Место для панели есть только в начале прокручиваемого контента.
+                Item {
+                    width: parent.width
+                    height: Math.max(0, page.searchBarExtent - Spacing.sectionGap)
+                }
                 SegmentedControl {
                     objectName: "exerciseCatalogSections"
                     width: parent.width

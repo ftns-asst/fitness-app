@@ -583,6 +583,14 @@ void AProgram_Edit_VM_Test::addRulePersistsAfterCreate()
 	QCOMPARE(rules.first().Code, QString("protein"));
 	QVERIFY(rules.first().Has_Target_Min);
 	QCOMPARE(rules.first().Target_Min, 140.0);
+
+	const QString rule_id = rules.first().ID;
+	QVERIFY(!editor->setRuleTarget(rule_id, -1.0));
+	QVERIFY(editor->setRuleTarget(rule_id, 160.0));
+	QVERIFY(editor->Create(false));
+	QVERIFY(Rule_Repository->Load_Rules(editor->programId(), rules));
+	QCOMPARE(rules.first().ID, rule_id);
+	QCOMPARE(rules.first().Target_Min, 160.0);
 }
 //-------------------------------------------------------------------------------------------------------------
 // Выбор дня переключает модель упражнений: экран дня показывает упражнения
