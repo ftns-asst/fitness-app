@@ -102,7 +102,7 @@ QVariantMap Avm_Exercises::Row_Data(const SExercises_Item &in_item) const
 	return row;
 }
 //-------------------------------------------------------------------------------------------------------------
-bool Avm_Exercises::Start_Load(int in_offset)
+bool Avm_Exercises::Start_Load(int in_offset, bool in_replace_rows)
 {
 	int request_id;
 
@@ -122,18 +122,6 @@ bool Avm_Exercises::Start_Load(int in_offset)
 		return true;
 	}
 
-	// Кэш нужен при открытии и смене фильтров. При обновлении той же выборки
-	// оставляем видимые строки: кэш может иметь другой порядок и локальные id.
-	if (in_offset == 0 && (Selection_Changed || Exercise_List->Row_Count() == 0))
-		Show_Cache();
-	// Кэш мог сразу показать больше одной страницы. Первая полная страница
-	// сервера не должна обрезать уже видимую глубину (в том числе после отказа).
-	if (in_offset == 0)
-		Refresh_Row_Count = qMax(Refresh_Row_Count, Exercise_List->Row_Count());
-
-	// Отмена не нужна: устаревший ответ игнорируется по идентификатору, а
-	// загрузка страницы (offset > 0) не мешает новому reload — их ответы
-	// расходятся по Current_Request_Id.
 	request_id = Repository_Instance->Load_List(Catalog_Type, Muscle_Group_Filter, Equipment_Filter, Query_Text,
 	                                            Page_Size, in_offset);
 
@@ -144,8 +132,18 @@ bool Avm_Exercises::Start_Load(int in_offset)
 	// фоне летящего loadMore не должен склеивать страницы разных выборок.
 	Current_Request_Id = request_id;
 	Request_Offset = in_offset;
-	Selection_Changed = false;
+	Request_Replaces_Rows = in_replace_rows;
 	Loading_Flag = true;
+	Error_Key_Text.clear();
+	if (in_offset == 0)
+	{
+		// При обновлении той же выборки оставляем строки на месте: у кэша
+		// может быть другой порядок и другой набор идентификаторов.
+		if (Selection_Changed || Exercise_List->Row_Count() == 0)
+			Show_Cache();
+		Refresh_Row_Count = qMax(Refresh_Row_Count, Exercise_List->Row_Count());
+	}
+	Selection_Changed = false;
 	emit stateChanged();
 
 	return true;
@@ -160,15 +158,15 @@ bool Avm_Exercises::reload()
 	Accumulated_Rows.clear();
 	Has_All_Rows = false;
 
-	return Start_Load(0);
+	return Start_Load(0, true);
 }
 //-------------------------------------------------------------------------------------------------------------
 bool Avm_Exercises::loadMore()
 {
-	if (Loading_Flag || !Can_Load_More())
+	if (Loading_Flag || Selection_Changed || !Can_Load_More())
 		return false;
 
-	return Start_Load(Next_Offset);
+	return Start_Load(Next_Offset, Next_Offset == 0);
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Exercises::setQuery(const QString &in_query)
@@ -291,34 +289,36 @@ void Avm_Exercises::Show_Cache()
 }
 //-------------------------------------------------------------------------------------------------------------
 // Фильтры кэша — те же, что уходят серверу: поиск по названию без учёта
-// регистра, пересечение по группам мышц и снаряжению.
+// регистра, хотя бы одна группа мышц и доступность всего нужного оборудования.
 bool Avm_Exercises::Matches_Filters(const SExercises_Item &in_item) const
 {
 	const QString query = Query_Text.trimmed();
-	bool matches_group = Muscle_Group_Filter.isEmpty();
-	bool matches_equipment = Equipment_Filter.isEmpty();
-	if (Catalog_Type == "public" && !in_item.Is_Public)
+	const bool own =
+	    Repository_Instance->Is_Own_Owner(in_item.Owner_ID) ||
+	    (!Repository_Instance->Has_Session() && in_item.Owner_ID == AExercises_Repository::Local_Owner_Id());
+	if (Catalog_Type == "public" && (!in_item.Is_Public || !in_item.Has_Owner || own))
 		return false;
-	if (Catalog_Type == "own" && Repository_Instance != 0 && !Repository_Instance->Is_Own_Owner(in_item.Owner_ID) &&
-	    !(!Repository_Instance->Has_Session() && in_item.Owner_ID == AExercises_Repository::Local_Owner_Id()))
+	if (Catalog_Type == "own" && !own)
 		return false;
 
 	if (!query.isEmpty() && !in_item.Name.contains(query, Qt::CaseInsensitive))
 		return false;
 
-	for (int i = 0; i < Muscle_Group_Filter.size(); ++i)
+	if (!Equipment_Filter.isEmpty())
 	{
-		if (in_item.Muscle_Groups.contains(Muscle_Group_Filter.at(i)))
-			matches_group = true;
+		for (const QString &equipment : in_item.Equipment)
+			if (!Equipment_Filter.contains(equipment))
+				return false;
 	}
 
-	for (int i = 0; i < Equipment_Filter.size(); ++i)
-	{
-		if (in_item.Equipment.contains(Equipment_Filter.at(i)))
-			matches_equipment = true;
-	}
+	if (Muscle_Group_Filter.isEmpty())
+		return true;
 
-	return matches_group && matches_equipment;
+	for (const QString &group : Muscle_Group_Filter)
+		if (in_item.Muscle_Groups.contains(group))
+			return true;
+
+	return false;
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Exercises::on_Debounce_Timeout()
@@ -348,7 +348,7 @@ bool Avm_Exercises::resetFilters()
 void Avm_Exercises::on_List_Finished(int in_request_id, const QVector<SExercises_Item> &in_items, bool in_from_cache,
                                      const AApi_Error &in_error)
 {
-	if (in_request_id != Current_Request_Id)
+	if (in_request_id != Current_Request_Id || Selection_Changed)
 		return;
 
 	Error_Key_Text = in_error.Is_Error() ? in_error.Key() : QString();
@@ -360,11 +360,11 @@ void Avm_Exercises::on_List_Finished(int in_request_id, const QVector<SExercises
 
 		for (int i = 0; i < in_items.size(); ++i)
 		{
-			// Офлайн-ответ репозитория — весь каталог, без серверных фильтров.
-			if (!in_from_cache || Matches_Filters(in_items.at(i)))
+			if (Matches_Filters(in_items.at(i)))
 				rows.append(Row_Data(in_items.at(i)));
 		}
 
+		const int next_offset = Request_Offset + (int)in_items.size();
 		Has_All_Rows = in_from_cache || in_items.size() < Page_Size;
 
 		if (in_from_cache)
@@ -372,7 +372,7 @@ void Avm_Exercises::on_List_Finished(int in_request_id, const QVector<SExercises
 			Exercise_List->Update_Rows(rows, "id");
 			Next_Offset = 0;
 		}
-		else if (Request_Offset == 0 || Refresh_Row_Count > 0)
+		else if (Request_Replaces_Rows)
 		{
 			// Сохраняем глубину только для той же последовательности id.
 			// База офлайн и иной серверный порядок — уже другая выборка.
@@ -389,17 +389,21 @@ void Avm_Exercises::on_List_Finished(int in_request_id, const QVector<SExercises
 				}
 			}
 			Accumulated_Rows.append(rows);
-			// Читаем обычными страницами: глубина каталога не ограничена limit API.
-			if (!Has_All_Rows && Accumulated_Rows.size() < Refresh_Row_Count && Start_Load(Accumulated_Rows.size()))
+			// Offset считает строки сервера, в том числе исключённые фильтром.
+			if (!Has_All_Rows && (Accumulated_Rows.isEmpty() || next_offset < Refresh_Row_Count) &&
+			    Start_Load(next_offset, true))
 				return;
 
-			Next_Offset = Accumulated_Rows.size();
+			Next_Offset = next_offset;
 			Exercise_List->Update_Rows(Accumulated_Rows, "id");
 		}
 		else
 		{
+			if (rows.isEmpty() && !Has_All_Rows && Start_Load(next_offset))
+				return;
+
 			Exercise_List->Append_Rows(rows);
-			Next_Offset = Request_Offset + in_items.size();
+			Next_Offset = next_offset;
 		}
 
 		From_Cache_Flag = in_from_cache;

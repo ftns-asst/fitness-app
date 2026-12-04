@@ -80,7 +80,7 @@ private slots:
 
 private:
 	QVariantMap Row_Data(const SExercises_Item &in_item) const;
-	bool Start_Load(int in_offset);
+	bool Start_Load(int in_offset, bool in_replace_rows = false);
 	// Мгновенный показ кэша: строки появляются сразу, не дожидаясь сетевых
 	// таймаутов (офлайн-ответ репозитория мог прийти через десятки секунд,
 	// и окно выбора выглядело пустым). Сетевой ответ заменяет кэш.
@@ -103,6 +103,7 @@ private:
 	// Повторно читаем уже загруженную глубину, не укорачивая видимый список.
 	int Refresh_Row_Count = 0;
 	int Current_Request_Id = 0;
+	bool Request_Replaces_Rows = false;
 	bool Selection_Changed = true;
 	bool Has_All_Rows = false;
 	bool Loading_Flag = false;

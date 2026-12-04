@@ -121,7 +121,7 @@ SwipePopup {
 
             // Сброс фильтров или первое открытие без прогрева: перечитываем.
             // Повторные открытия без фильтров показывают уже загруженные строки.
-            if ((filtersReset || picker.catalog.exercise_list.count === 0) && picker.catalog.loading === false)
+            if (filtersReset || (picker.catalog.exercise_list.count === 0 && picker.catalog.loading === false))
                 picker.catalog.reload();
 
             if (picker.catalog.muscleGroups.length === 0 || (picker.catalog.equipments !== undefined && picker.catalog.equipments.length === 0))

@@ -27,6 +27,8 @@ class Avm_Exercises_Test : public QObject
 
 private slots:
 	void catalogSectionsUseServerTypeAndResetForPicker();
+	void onlineSectionsFilterRowsAndKeepServerOffsets();
+	void cacheExcludesOwnPublicExercisesFromCommunity();
 	void offlineSectionsDoNotMixPrivateAndPublicExercises();
 	void rolesMatchMockContract();
 	void debounceCoalescesTyping();
@@ -579,6 +581,70 @@ void Avm_Exercises_Test::catalogSectionsUseServerTypeAndResetForPicker()
 	QVERIFY(vm->reload());
 	QTRY_COMPARE_WITH_TIMEOUT(vm->Is_Loading(), false, 5000);
 	QVERIFY(server.Request_At(2).Target.contains("type=all"));
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Exercises_Test::onlineSectionsFilterRowsAndKeepServerOffsets()
+{
+	ATest_Http_Server server;
+	QTemporaryDir directory;
+	Avm_Exercises *vm = 0;
+	Make_VM(server, directory, 2, vm);
+	SStored_Tokens tokens;
+	tokens.User_ID = "user-1";
+	tokens.Access_Token = "access";
+	tokens.Refresh_Token = "refresh";
+	QVERIFY(server.findChild<AsAuth_Session *>()->Adopt_Session(tokens));
+
+	QByteArray mixed = Two_Exercise_Body();
+	mixed.replace("\"owner_id\":\"user-1\"", "\"owner_id\":\"user-1\",\"is_public\":true");
+	QByteArray community = mixed;
+	community.replace("user-1", "other-user");
+	community.replace("bbbbbbbb", "cccccccc");
+	server.Enqueue_Response(JSON_Response(200, mixed));
+	server.Enqueue_Response(JSON_Response(200, community));
+	QVERIFY(vm->setCatalogType("public"));
+	QTRY_VERIFY(!vm->Is_Loading());
+	QCOMPARE(vm->exercise_list()->Row_Count(), 1);
+	QCOMPARE(vm->exercise_list()->get(0).value("id").toString(), QString("cccccccc-1111-2222-3333-444444444444"));
+	QCOMPARE(server.Request_Count(), 2);
+	QVERIFY(server.Request_At(1).Target.contains("offset=2"));
+
+	server.Enqueue_Response(JSON_Response(200, "[]"));
+	QVERIFY(vm->loadMore());
+	QTRY_VERIFY(!vm->Is_Loading());
+	QVERIFY(server.Request_At(2).Target.contains("offset=4"));
+
+	server.Enqueue_Response(JSON_Response(200, mixed));
+	QVERIFY(vm->setCatalogType("own"));
+	QTRY_VERIFY(!vm->Is_Loading());
+	QCOMPARE(vm->exercise_list()->Row_Count(), 1);
+	QCOMPARE(vm->exercise_list()->get(0).value("id").toString(), QString("bbbbbbbb-1111-2222-3333-444444444444"));
+}
+//-------------------------------------------------------------------------------------------------------------
+void Avm_Exercises_Test::cacheExcludesOwnPublicExercisesFromCommunity()
+{
+	ATest_Http_Server server;
+	QTemporaryDir directory;
+	Avm_Exercises *vm = 0;
+	Make_VM(server, directory, 50, vm);
+	SStored_Tokens tokens;
+	tokens.User_ID = "user-1";
+	tokens.Access_Token = "access";
+	tokens.Refresh_Token = "refresh";
+	QVERIFY(server.findChild<AsAuth_Session *>()->Adopt_Session(tokens));
+	QByteArray body = Two_Exercise_Body();
+	body.replace("\"owner_id\":\"user-1\"", "\"owner_id\":\"user-1\",\"is_public\":true");
+	server.Enqueue_Response(JSON_Response(200, body));
+	QVERIFY(vm->reload());
+	QTRY_VERIFY(!vm->Is_Loading());
+	QCOMPARE(vm->exercise_list()->Row_Count(), 2);
+
+	server.Stop();
+	QVERIFY(vm->setCatalogType("public"));
+	QCOMPARE(vm->exercise_list()->Row_Count(), 0);
+	QTRY_VERIFY(!vm->Is_Loading());
+	QCOMPARE(vm->exercise_list()->Row_Count(), 0);
+	QVERIFY(vm->Is_From_Cache());
 }
 //-------------------------------------------------------------------------------------------------------------
 void Avm_Exercises_Test::offlineSectionsDoNotMixPrivateAndPublicExercises()

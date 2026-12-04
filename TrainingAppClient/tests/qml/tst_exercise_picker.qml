@@ -39,6 +39,7 @@ TestCase {
         property var muscleGroups: ["legs", "chest"]
         property var equipments: ["barbell", "dumbbell"]
         property int catalogLoads: 0
+        property int reloads: 0
         property string lastType: "all"
         property var lastEquipment: []
         function setCatalogType(type) {
@@ -52,6 +53,7 @@ TestCase {
         property bool canLoadMore: false
 
         function reload() {
+            ++reloads;
             return true;
         }
         function loadMore() {
@@ -65,6 +67,9 @@ TestCase {
             ++catalogLoads;
         }
         function resetFilters() {
+            const changed = lastType !== "all";
+            lastType = "all";
+            return changed;
         }
     }
 
@@ -121,6 +126,9 @@ TestCase {
     }
 
     function init() {
+        catalogStub.lastType = "all";
+        catalogStub.loading = false;
+        catalogStub.reloads = 0;
         page = createTemporaryObject(dayPageComponent, testCase, {
             width: 360,
             height: 640
@@ -128,6 +136,18 @@ TestCase {
         verify(page !== null);
         page.parent = testCase.Window.window.contentItem;
         wait(0);
+    }
+
+    function test_openingReplacesInFlightCategoryRequest() {
+        const popup = page.exercisePickerItem;
+        popup.catalog = catalogStub;
+        catalogStub.lastType = "own";
+        catalogStub.loading = true;
+
+        popup.open();
+        tryCompare(popup, "opened", true);
+        compare(catalogStub.lastType, "all");
+        compare(catalogStub.reloads, 1);
     }
 
     function test_openingDoesNotResetUserSelection() {
