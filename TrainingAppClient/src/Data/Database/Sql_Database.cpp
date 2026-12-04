@@ -277,8 +277,7 @@ bool AsSql_Database::Migrate()
 
 	if (version < 18 &&
 	    (!Add_Column_If_Missing("profile_local", "macro_goal", "TEXT") ||
-	     !Add_Column_If_Missing("profile_local", "macro_goal_percent", "REAL") ||
-	     !Write_Schema_Version(18)))
+	     !Add_Column_If_Missing("profile_local", "macro_goal_percent", "REAL") || !Write_Schema_Version(18)))
 	{
 		Database_Handle->rollback();
 		return false;

@@ -195,17 +195,18 @@ bool ARule_Repository::Insert_Rules_Internal(const QString &in_program_id, const
 	if (in_rules.isEmpty())
 		return true;
 
-	query.prepare("INSERT INTO program_rules(id, program_id, category, code, title, metric, periodicity, target_min, "
-	              "target_max, target_exact, target_unit, applies_to, applies_days, check_source, enforcement, "
-	              "active_from, active_to, display_unit, note) "
-	              "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-	              "ON CONFLICT(id) DO UPDATE SET category = excluded.category, code = excluded.code, "
-	              "title = excluded.title, metric = excluded.metric, periodicity = excluded.periodicity, "
-	              "target_min = excluded.target_min, target_max = excluded.target_max, target_exact = excluded.target_exact, "
-	              "target_unit = excluded.target_unit, applies_to = excluded.applies_to, applies_days = excluded.applies_days, "
-	              "check_source = excluded.check_source, enforcement = excluded.enforcement, active_from = excluded.active_from, "
-	              "active_to = excluded.active_to, display_unit = excluded.display_unit, note = excluded.note "
-	              "WHERE program_rules.program_id = excluded.program_id");
+	query.prepare(
+	    "INSERT INTO program_rules(id, program_id, category, code, title, metric, periodicity, target_min, "
+	    "target_max, target_exact, target_unit, applies_to, applies_days, check_source, enforcement, "
+	    "active_from, active_to, display_unit, note) "
+	    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+	    "ON CONFLICT(id) DO UPDATE SET category = excluded.category, code = excluded.code, "
+	    "title = excluded.title, metric = excluded.metric, periodicity = excluded.periodicity, "
+	    "target_min = excluded.target_min, target_max = excluded.target_max, target_exact = excluded.target_exact, "
+	    "target_unit = excluded.target_unit, applies_to = excluded.applies_to, applies_days = excluded.applies_days, "
+	    "check_source = excluded.check_source, enforcement = excluded.enforcement, active_from = excluded.active_from, "
+	    "active_to = excluded.active_to, display_unit = excluded.display_unit, note = excluded.note "
+	    "WHERE program_rules.program_id = excluded.program_id");
 
 	for (int i = 0; i < in_rules.size(); ++i)
 	{

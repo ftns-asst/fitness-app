@@ -170,7 +170,8 @@ bool Avm_Macro::Calculate(const QString &in_user_id, double in_weight_kg, double
 	Activity_Level_Text = in_activity_level;
 	Goal_Text = in_goal;
 
-	input.Age = in_age == 0 ? AsMacro_Calculator::Age_On(birth_date, QDate::fromString(Today_Text, Qt::ISODate)) : in_age;
+	input.Age =
+	    in_age == 0 ? AsMacro_Calculator::Age_On(birth_date, QDate::fromString(Today_Text, Qt::ISODate)) : in_age;
 	input.Is_Female = in_is_female;
 	input.Weight_Kg = Resolve_Weight(in_weight_kg);
 	input.Height_Cm = in_height_cm;

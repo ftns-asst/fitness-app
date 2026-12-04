@@ -402,12 +402,9 @@ QVariantList Avm_Diary::selectedValues() const
 //-------------------------------------------------------------------------------------------------------------
 QVariant Avm_Diary::historyExercises(const QString &in_session_id) const
 {
-	const auto session = std::find_if(Loaded_Sessions.cbegin(), Loaded_Sessions.cend(),
-	                                 [&in_session_id](const SWorkout_Session &in_session)
-	                                 {
-		                                 return in_session.ID == in_session_id &&
-		                                        in_session.State == EWorkout_State::Completed;
-	                                 });
+	const auto session = std::find_if(
+	    Loaded_Sessions.cbegin(), Loaded_Sessions.cend(), [&in_session_id](const SWorkout_Session &in_session)
+	    { return in_session.ID == in_session_id && in_session.State == EWorkout_State::Completed; });
 	QVector<SSet_Log> sets;
 	QVector<QString> exercise_ids;
 	QSet<QString> seen;

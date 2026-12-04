@@ -25,8 +25,8 @@ static void Set_System_Bars_Appearance(bool in_dark_mode)
 
 	const QJniObject controller = QJniObject::callStaticObjectMethod(
 	    "androidx/core/view/WindowCompat", "getInsetsController",
-	    "(Landroid/view/Window;Landroid/view/View;)Landroidx/core/view/WindowInsetsControllerCompat;",
-	    window.object(), decor.object());
+	    "(Landroid/view/Window;Landroid/view/View;)Landroidx/core/view/WindowInsetsControllerCompat;", window.object(),
+	    decor.object());
 	if (!controller.isValid())
 		return;
 
